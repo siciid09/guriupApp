@@ -1,17 +1,11 @@
-platform :ios, '13.0'
+# The file path in this first line has been corrected.
+eval(File.read(File.join(File.dirname(__FILE__), '..', '.ios', 'Flutter', 'podhelper.rb')))
 
-ENV['COCOAPODS_DISABLE_STATS'] = 'true'
-
-project 'Runner', {
-  'Debug' => :debug,
-  'Profile' => :release,
-  'Release' => :release,
-}
-
-require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), Dir.pwd)
+platform :ios, '12.0'
 
 target 'Runner' do
   use_frameworks!
   use_modular_headers!
-  flutter_ios_podfile_setup
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 end
