@@ -1,0 +1,36 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "guriapp123",
+          "appId": "1:1066966823801:android:371807fd9c1371540535a8",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "guriapp123",
+          "configurations": {
+            "android": "1:1066966823801:android:371807fd9c1371540535a8",
+            "ios": "1:1066966823801:ios:477221dd117227460535a8",
+            "web": "1:1066966823801:web:18a7842bb513339c0535a8"
+          }
+        }
+      }
+    }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "*.local"
+      ]
+    }
+  ]
+}

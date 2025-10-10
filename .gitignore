@@ -1,0 +1,33 @@
+# IDE & system files
+.DS_Store
+.atom/
+.history
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+*.swp
+migrate_working_dir/
+
+# Flutter & Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+
+# Build outputs
+build/
+app.*.symbols
+app.*.map.json
+
+# Logs
+*.log
+
+# Secrets & Keys (Most Important for Security)
+ios/Runner/GoogleService-Info.plist
+android/app/google-services.json
+*.keystore
+*.jks
+*.p8
+.env

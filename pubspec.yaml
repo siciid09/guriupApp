@@ -1,0 +1,83 @@
+name: guriup
+description: "A modern real estate application for the Somali community."
+publish_to: 'none'
+version: 1.0.0+10   # Incremented from +9 to +10
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  firebase_app_check: ^0.3.0 # <-- ADD THIS LIN  
+  
+  # ... your other packages
+  firebase_messaging: ^15.0.1 # <-- ADD THIS LINE
+  #flutter_local_notifications: ^17.2.1 # <-- AND THIS LINE
+  # ... your other packages
+  photo_view: ^0.15.0 # <-- ADD THIS LINE
+  # Firebase Suite
+  country_code_picker: ^3.0.0 # For the modern country code selector
+  pinput: ^4.0.0   
+  firebase_core: ^3.15.0
+  firebase_auth: ^5.6.1
+  cloud_firestore: ^5.6.0
+  firebase_storage: ^12.4.8
+  # ... your other dependencies
+  timeago: ^3.6.1
+  flutter_dotenv: ^5.1.0 # Add this line
+  # ... your other packages
+  sliding_up_panel: ^2.0.0+1 # <-- ADD THIS LINE
+  # UI & Utilities
+  google_fonts: ^6.2.1
+  intl_phone_field: ^3.2.0
+  intl: 0.20.2
+  cached_network_image: ^3.3.1
+  url_launcher: ^6.3.0
+  google_sign_in: ^6.2.1 # Add this line (use the latest version if available)
+  # For picking images and handling file paths
+  image_picker: ^1.1.2
+  path: ^1.9.0
+
+  # Icons
+  cupertino_icons: ^1.0.8
+  provider: ^6.1.5
+  smooth_page_indicator: ^1.2.1
+  share_plus: ^11.0.0
+
+  device_preview: ^1.1.0
+
+  uuid: ^4.4.0 # Or the latest version
+
+  ###maps
+  google_maps_flutter: ^2.5.0
+  geolocator: ^14.0.2
+  geocoding: ^4.0.0
+ # Maps_flutter: ^2.5.0 # Or the latest version
+
+  fluttertoast: ^8.2.2 
+  shared_preferences: ^2.5.3
+  fl_chart: ^1.0.0
+  change_app_package_name: ^1.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.4
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/images/house_marker.png # <-- ADD THIS LINE
+    - assets/map_style_dark.json # <-- ENSURE THIS LINE IS PRESENT AND UNCOMMENTED
+    # If you have other asset paths, keep them as well.
+
+    
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/loogo1.png"
+  min_sdk_android: 23
