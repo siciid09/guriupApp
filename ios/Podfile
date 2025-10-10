@@ -1,12 +1,17 @@
-# This new line at the top forces the build machine to load Flutter's helper scripts.
-eval(File.read(File.join(File.dirname(__FILE__), '..', 'ios', 'Flutter', 'podhelper.rb')))
+platform :ios, '13.0'
 
-platform :ios, '12.0'
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+project 'Runner', {
+  'Debug' => :debug,
+  'Profile' => :release,
+  'Release' => :release,
+}
+
+require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), Dir.pwd)
 
 target 'Runner' do
   use_frameworks!
   use_modular_headers!
-
-  # This command should now be recognized.
-  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  flutter_ios_podfile_setup
 end
