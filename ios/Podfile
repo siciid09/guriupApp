@@ -12,5 +12,12 @@ use_frameworks!
 use_modular_headers!
 
 target 'Runner' do
-  flutter_install_all_ios_pods(File.dirname(File.realpath(__FILE__)))
+  # This is the cloud-friendly Flutter command
+  install_all_flutter_pods(File.dirname(File.realpath(__FILE__)))
+end
+
+def install_all_flutter_pods(path)
+  # Use the Flutter tools from the cloud environment
+  system("flutter pub get")
+  system("flutter build ios --no-codesign")
 end
