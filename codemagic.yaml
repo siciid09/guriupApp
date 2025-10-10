@@ -2,7 +2,13 @@ workflows:
   ios-build:
     name: iOS Build
     instance_type: mac_mini_m2
+    environment:
+      vars:
+        # Firebase secret from your environment variable
+        FIREBASE_CONFIG_PLIST: GroupValue[firebase_config_plist]
     scripts:
+      - name: Decode Firebase config file
+        script: echo $FIREBASE_CONFIG_PLIST | base64 --decode > "$FCI_BUILD_DIR/ios/Runner/GoogleService-Info.plist"
       - name: Install dependencies
         script: flutter pub get
       - name: Build iOS app
