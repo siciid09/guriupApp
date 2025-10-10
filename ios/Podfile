@@ -1,4 +1,4 @@
-# Uncomment this line to define a global platform for your project
+# This is the new, corrected Podfile
 platform :ios, '12.0'
 
 # CocoaPods analytics sends network stats gathered during installation broader analytics systems, and those stats may include sensitive information.
@@ -9,5 +9,12 @@ target 'Runner' do
   use_frameworks!
   use_modular_headers!
 
+  # This line explicitly loads the Flutter commands, fixing the error
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+end
+
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_ios_build_settings(target)
+  end
 end
