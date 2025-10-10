@@ -1,33 +1,12 @@
-# Uncomment this line to define a global platform for your project
-platform :ios, '13.0'
+# This new line at the top forces the build machine to load Flutter's helper scripts.
+eval(File.read(File.join(File.dirname(__FILE__), '..', 'ios', 'Flutter', 'podhelper.rb')))
 
-# CocoaPods analytics sends network stats
-ENV['COCOAPODS_DISABLE_STATS'] = 'true'
-
-project 'Runner', {
-  'Debug' => :debug,
-  'Profile' => :release,
-  'Release' => :release,
-}
-
-def flutter_root
-  generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
-  unless File.exist?(generated_xcode_build_settings_path)
-    raise "Generated.xcconfig must exist. Run 'flutter pub get' first."
-  end
-  File.read(generated_xcode_build_settings_path).each_line do |line|
-    if line =~ /FLUTTER_ROOT=(.*)/
-      return $1.strip
-    end
-  end
-  raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}"
-end
-
-require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+platform :ios, '12.0'
 
 target 'Runner' do
   use_frameworks!
   use_modular_headers!
 
+  # This command should now be recognized.
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 end
