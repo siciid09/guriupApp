@@ -1,23 +1,19 @@
 platform :ios, '13.0'
 
+# CocoaPods stats disable
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
-project 'Runner', {
-  'Debug' => :debug,
-  'Profile' => :release,
-  'Release' => :release,
-}
+# Ignore all warnings from pods
+inhibit_all_warnings!
 
 use_frameworks!
 use_modular_headers!
 
 target 'Runner' do
-  # This is the cloud-friendly Flutter command
-  install_all_flutter_pods(File.dirname(File.realpath(__FILE__)))
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 end
 
-def install_all_flutter_pods(path)
-  # Use the Flutter tools from the cloud environment
-  system("flutter pub get")
-  system("flutter build ios --no-codesign")
+# Automatically added by Flutter
+def flutter_install_all_ios_pods(path)
+  require File.join(path, 'Flutter', 'podhelper.rb')
 end

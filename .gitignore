@@ -20,14 +20,12 @@ migrate_working_dir/
 build/
 app.*.symbols
 app.*.map.json
+Thumbs.db
 
 # Logs
 *.log
 
 # Secrets & Keys (Most Important for Security)
-ios/Runner/GoogleService-Info.plist
-android/app/google-services.json
 *.keystore
 *.jks
 *.p8
-.env
