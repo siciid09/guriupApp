@@ -1,4 +1,4 @@
-# MyGuri - Discover Your Perfect Dream Home
+# GuriUP - Discover Your Perfect Dream Home
 
 <div align="center">
   <img src="https://play-lh.googleusercontent.com/cb5Xweiz60s9SIjexavQiNnWUk2w2SuuAKlczGYaF-hwLZe4Fd7UGMqK2wOejsiXmakO85DP2syxc1x7P_28=w240-h480-rw" alt="MyGuri Logo" width="150" height="150" style="border-radius: 20px;">
@@ -12,7 +12,7 @@
 ---
 
 ## 📱 About The App
-**MyGuri** is the ultimate real estate companion designed to help you discover your perfect dream home. Whether you are searching for a rental apartment, buying a villa, or booking a hotel for a short stay, MyGuri puts the property market in the palm of your hand.
+**GuriUP** is the ultimate real estate companion designed to help you discover your perfect dream home. Whether you are searching for a rental apartment, buying a villa, or booking a hotel for a short stay, MyGuri puts the property market in the palm of your hand.
 
 Explore listings in Hargeisa and beyond with a modern, intuitive interface tailored for ease of use.
 
