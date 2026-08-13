@@ -1,10 +1,12 @@
 // lib/src/features/hotels/screens/mybookings.dart
-// UPDATED: This file now imports the Booking model correctly from its own file
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:guriup/src/features/hotels/models/booking_models.dart'; // FIX: Now imports the Booking model correctly from its own file
+import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/features/hotels/models/booking_models.dart';
+import 'package:guriup/src/features/hotels/models/hotel_model.dart'; // Ensure correct path
+// import 'package:guriup/src/features/hotels/screens/hotelview.dart'; // Uncomment and fix path to your HotelDetailScreen
 import 'package:intl/intl.dart';
 
 class MyBookingsScreen extends StatefulWidget {
@@ -15,208 +17,313 @@ class MyBookingsScreen extends StatefulWidget {
 }
 
 class _MyBookingsScreenState extends State<MyBookingsScreen> {
-  final String? currentUserId = FirebaseAuth.instance.currentUser?.uid;
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('My Bookings'),
+        title: Text(
+          'My Bookings',
+          style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
+        ),
+        centerTitle: true,
         elevation: 0,
         backgroundColor: theme.scaffoldBackgroundColor,
         foregroundColor: theme.textTheme.bodyLarge?.color,
       ),
-      body: currentUserId == null
-          ? const Center(child: Text("Please log in to see your bookings."))
-          : StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('bookings')
-                  .where('userId',
-                      isEqualTo: currentUserId) // This is the key query
-                  .orderBy('createdAt', descending: true)
-                  .snapshots(),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return Center(child: Text("Error: ${snapshot.error}"));
-                }
-                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.list_alt_rounded,
-                            size: 80, color: Colors.grey[400]),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No Bookings Yet',
-                          style: theme.textTheme.headlineSmall,
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Your hotel bookings will appear here.',
-                          style: TextStyle(color: Colors.grey),
-                        ),
-                      ],
-                    ),
-                  );
-                }
+      body: StreamBuilder<User?>(
+        stream: FirebaseAuth.instance.authStateChanges(),
+        builder: (context, authSnapshot) {
+          if (authSnapshot.connectionState == ConnectionState.waiting) {
+            return Center(
+                child: CircularProgressIndicator(color: theme.primaryColor));
+          }
 
-                // FIX: This now works because the Booking model is imported correctly
-                final bookings = snapshot.data!.docs
-                    .map((doc) => Booking.fromFirestore(doc))
-                    .toList();
+          if (!authSnapshot.hasData || authSnapshot.data == null) {
+            return Center(
+              child: Text(
+                "Please log in to see your bookings.",
+                style: GoogleFonts.poppins(color: Colors.grey),
+              ),
+            );
+          }
 
-                return ListView.builder(
-                  padding: const EdgeInsets.all(16.0),
-                  itemCount: bookings.length,
-                  itemBuilder: (context, index) {
-                    // MODERNIZED UI: Using the new, improved card
-                    return _BookingHistoryCard(booking: bookings[index]);
-                  },
+          final String currentUserId = authSnapshot.data!.uid;
+
+          return StreamBuilder<QuerySnapshot>(
+            stream: FirebaseFirestore.instance
+                .collection('bookings')
+                .where('userId', isEqualTo: currentUserId)
+                .orderBy('createdAt', descending: true)
+                .snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return Center(
+                    child:
+                        CircularProgressIndicator(color: theme.primaryColor));
+              }
+              if (snapshot.hasError) {
+                return Center(
+                    child: Text("Error: ${snapshot.error}",
+                        style: GoogleFonts.poppins(color: Colors.red)));
+              }
+              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+                return Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          color: theme.primaryColor.withOpacity(0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(Icons.calendar_today_rounded,
+                            size: 60, color: theme.primaryColor),
+                      ),
+                      const SizedBox(height: 24),
+                      Text(
+                        'No Bookings Yet',
+                        style: GoogleFonts.poppins(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: theme.textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Your upcoming stays will appear here.',
+                        style: GoogleFonts.poppins(
+                            color: Colors.grey, fontSize: 14),
+                      ),
+                    ],
+                  ),
                 );
-              },
-            ),
+              }
+
+              final bookings = snapshot.data!.docs
+                  .map((doc) => Booking.fromFirestore(doc))
+                  .toList();
+
+              return ListView.separated(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.all(20.0),
+                itemCount: bookings.length,
+                separatorBuilder: (context, index) =>
+                    const SizedBox(height: 16),
+                itemBuilder: (context, index) {
+                  return _BookingHistoryCard(booking: bookings[index]);
+                },
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
 
-// MODERNIZED UI: A more stylish widget to display a single booking
+// ===========================================================================
+// MAIN LIST CARD
+// ===========================================================================
 class _BookingHistoryCard extends StatelessWidget {
   final Booking booking;
   const _BookingHistoryCard({required this.booking});
 
   Color _getStatusColor(String status) {
-    switch (status) {
+    switch (status.toLowerCase()) {
       case 'paid':
       case 'confirmed':
-        return Colors.green;
+        return const Color(0xFF10B981);
       case 'pending':
-        return Colors.orange;
+        return const Color(0xFFF59E0B);
       case 'cancelled':
-        return Colors.red;
+        return const Color(0xFFEF4444);
       default:
         return Colors.grey;
     }
   }
 
-  IconData _getStatusIcon(String status) {
-    switch (status) {
-      case 'paid':
-      case 'confirmed':
-        return Icons.check_circle;
-      case 'pending':
-        return Icons.hourglass_top_rounded;
-      case 'cancelled':
-        return Icons.cancel;
-      default:
-        return Icons.help_outline;
-    }
+  String _formatDate(DateTime date) => DateFormat('MMM d').format(date);
+  String _formatYear(DateTime date) => DateFormat('yyyy').format(date);
+
+  void _openDetailScreen(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => BookingDetailScreen(booking: booking)),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dateFormat = DateFormat('MMM d, yyyy');
+    final statusColor = _getStatusColor(
+        booking.isCancelled ? 'cancelled' : booking.paymentStatus);
+    final isDark = theme.brightness == Brightness.dark;
 
-    return Card(
-      elevation: 4,
-      shadowColor: Colors.black.withOpacity(0.1),
-      margin: const EdgeInsets.only(bottom: 20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              width: 8,
-              decoration: BoxDecoration(
-                color: _getStatusColor(booking.paymentStatus),
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  bottomLeft: Radius.circular(16),
-                ),
-              ),
+    return GestureDetector(
+      onTap: () => _openDetailScreen(context),
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(isDark ? 0.3 : 0.05),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
             ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          ],
+        ),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                booking.hotelName,
-                                style: theme.textTheme.titleLarge
-                                    ?.copyWith(fontWeight: FontWeight.bold),
-                              ),
-                              Text(
-                                booking.roomName,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.textTheme.bodySmall?.color),
-                              ),
-                            ],
+                        Text(
+                          booking.hotelName,
+                          style: GoogleFonts.poppins(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: theme.textTheme.bodyLarge?.color,
                           ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: _getStatusColor(booking.paymentStatus)
-                                .withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(_getStatusIcon(booking.paymentStatus),
-                                  size: 14,
-                                  color:
-                                      _getStatusColor(booking.paymentStatus)),
-                              const SizedBox(width: 6),
-                              Text(
-                                booking.paymentStatus.toUpperCase(),
-                                style: TextStyle(
-                                  color: _getStatusColor(booking.paymentStatus),
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(Icons.bed_outlined,
+                                size: 16, color: Colors.grey.shade500),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                booking.roomName,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 14,
+                                  color: Colors.grey.shade500,
+                                  fontWeight: FontWeight.w500,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                    const Divider(height: 24),
-                    _buildInfoRow(theme, Icons.calendar_today_outlined,
-                        '${dateFormat.format(booking.checkInDate)} - ${dateFormat.format(booking.checkOutDate)}'),
-                    const SizedBox(height: 8),
-                    _buildInfoRow(theme, Icons.people_alt_outlined,
-                        '${booking.adults} Adults, ${booking.children} Children • ${booking.roomsBooked} Room(s)'),
-                    const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.bottomRight,
-                      child: Text(
-                        'Total: \$${booking.totalAmount.toStringAsFixed(2)}',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: theme.primaryColor),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: statusColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: statusColor.withOpacity(0.2)),
+                    ),
+                    child: Text(
+                      booking.isCancelled
+                          ? 'CANCELLED'
+                          : booking.paymentStatus.toUpperCase(),
+                      style: GoogleFonts.poppins(
+                        color: statusColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                        letterSpacing: 0.5,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  return Flex(
+                    direction: Axis.horizontal,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    mainAxisSize: MainAxisSize.max,
+                    children: List.generate(
+                      (constraints.constrainWidth() / 10).floor(),
+                      (index) => SizedBox(
+                        width: 5,
+                        height: 1,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                              color: theme.dividerColor.withOpacity(0.5)),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Row(
+                children: [
+                  _buildDateColumn(theme, "Check In", booking.checkInDate,
+                      CrossAxisAlignment.start),
+                  Expanded(
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: theme.scaffoldBackgroundColor,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.arrow_forward_rounded,
+                            size: 16, color: theme.disabledColor),
+                      ),
+                    ),
+                  ),
+                  _buildDateColumn(theme, "Check Out", booking.checkOutDate,
+                      CrossAxisAlignment.end),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              decoration: BoxDecoration(
+                color: theme.scaffoldBackgroundColor.withOpacity(0.5),
+                borderRadius:
+                    const BorderRadius.vertical(bottom: Radius.circular(24)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.people_outline_rounded,
+                          size: 18, color: theme.primaryColor),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${booking.adults + booking.children} Guests',
+                        style: GoogleFonts.poppins(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: theme.textTheme.bodyMedium?.color,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '\$${booking.totalAmount.toStringAsFixed(2)}',
+                    style: GoogleFonts.poppins(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: theme.primaryColor,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -225,15 +332,383 @@ class _BookingHistoryCard extends StatelessWidget {
     );
   }
 
-  Widget _buildInfoRow(ThemeData theme, IconData icon, String text) {
-    return Row(
+  Widget _buildDateColumn(
+      ThemeData theme, String label, DateTime date, CrossAxisAlignment align) {
+    return Column(
+      crossAxisAlignment: align,
       children: [
-        Icon(icon, size: 16, color: theme.textTheme.bodySmall?.color),
-        const SizedBox(width: 8),
-        Expanded(
+        Text(
+          label.toUpperCase(),
+          style: GoogleFonts.poppins(
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+            color: Colors.grey.shade500,
+            letterSpacing: 1.0,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _formatDate(date),
+          style: GoogleFonts.poppins(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: theme.textTheme.bodyLarge?.color,
+          ),
+        ),
+        Text(
+          _formatYear(date),
+          style: GoogleFonts.poppins(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: Colors.grey.shade500,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// ===========================================================================
+// SINGLE BOOKING DETAIL SCREEN
+// ===========================================================================
+class BookingDetailScreen extends StatefulWidget {
+  final Booking booking;
+  const BookingDetailScreen({super.key, required this.booking});
+
+  @override
+  State<BookingDetailScreen> createState() => _BookingDetailScreenState();
+}
+
+class _BookingDetailScreenState extends State<BookingDetailScreen> {
+  bool _isLoadingHotel = false;
+  bool _isCancelling = false;
+
+  Future<void> _viewHotel() async {
+    setState(() => _isLoadingHotel = true);
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('hotels')
+          .doc(widget.booking.hotelId)
+          .get();
+      if (!doc.exists) throw Exception("Hotel no longer exists.");
+
+      final hotel = Hotel.fromFirestore(doc);
+
+      if (!mounted) return;
+      // ✅ REPLACE WITH YOUR ACTUAL HOTEL DETAIL SCREEN ROUTE
+      // Navigator.push(context, MaterialPageRoute(builder: (_) => HotelDetailScreen(hotel: hotel)));
+
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Routing to Hotel View...")));
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text("Error loading hotel: $e")));
+    } finally {
+      if (mounted) setState(() => _isLoadingHotel = false);
+    }
+  }
+
+  Future<void> _cancelBooking() async {
+    final bool? confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text("Cancel Booking",
+            style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+        content: Text(
+            "Are you sure you want to cancel this booking? This action cannot be undone.",
+            style: GoogleFonts.poppins()),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text("Keep Booking",
+                style: GoogleFonts.poppins(color: Colors.grey[600])),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: Text("Yes, Cancel",
+                style: GoogleFonts.poppins(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    setState(() => _isCancelling = true);
+    try {
+      await FirebaseFirestore.instance
+          .collection('bookings')
+          .doc(widget.booking.id)
+          .update({
+        'status': 'cancelled',
+        'paymentStatus': 'cancelled',
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text("Booking cancelled successfully."),
+        backgroundColor: Colors.green,
+      ));
+      Navigator.pop(context); // Go back to the list
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text("Failed to cancel: $e")));
+    } finally {
+      if (mounted) setState(() => _isCancelling = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final textColor = theme.textTheme.bodyLarge?.color ?? Colors.black;
+    final isDark = theme.brightness == Brightness.dark;
+
+    // Live representation so UI reflects correctly if we are in this screen
+    final bool isCancelled = widget.booking.isCancelled;
+
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      appBar: AppBar(
+        title: Text("Booking Details",
+            style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
+        centerTitle: true,
+        elevation: 0,
+        backgroundColor: theme.scaffoldBackgroundColor,
+        foregroundColor: textColor,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(24.0),
+        physics: const BouncingScrollPhysics(),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 1. HEADER
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: isCancelled
+                      ? Colors.red.withOpacity(0.1)
+                      : const Color(0xFF1565C0).withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  isCancelled
+                      ? Icons.cancel_outlined
+                      : Icons.check_circle_outline,
+                  size: 64,
+                  color: isCancelled ? Colors.red : const Color(0xFF1565C0),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Center(
+              child: Text(
+                isCancelled ? "Booking Cancelled" : "Booking Confirmed",
+                style: GoogleFonts.poppins(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: textColor),
+              ),
+            ),
+            Center(
+              child: Text(
+                "ID: ${widget.booking.id}",
+                style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey),
+              ),
+            ),
+            const SizedBox(height: 32),
+
+            // 2. HOTEL INFO
+            _buildSectionTitle("Hotel Details", textColor),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(widget.booking.hotelName,
+                      style: GoogleFonts.poppins(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: textColor)),
+                  const SizedBox(height: 8),
+                  Text("Room: ${widget.booking.roomName}",
+                      style: GoogleFonts.poppins(
+                          fontSize: 14, color: Colors.grey[600])),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // 3. STAY DETAILS
+            _buildSectionTitle("Stay Information", textColor),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+              ),
+              child: Column(
+                children: [
+                  _buildDetailRow(
+                      "Check-In",
+                      DateFormat('EEEE, MMM d, yyyy')
+                          .format(widget.booking.checkInDate),
+                      textColor),
+                  const Divider(height: 24),
+                  _buildDetailRow(
+                      "Check-Out",
+                      DateFormat('EEEE, MMM d, yyyy')
+                          .format(widget.booking.checkOutDate),
+                      textColor),
+                  const Divider(height: 24),
+                  _buildDetailRow(
+                      "Guests",
+                      "${widget.booking.adults} Adults, ${widget.booking.children} Children",
+                      textColor),
+                  const Divider(height: 24),
+                  _buildDetailRow("Rooms Booked",
+                      "${widget.booking.roomsBooked}", textColor),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // 4. GUEST INFO
+            _buildSectionTitle("Guest Details", textColor),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+              ),
+              child: Column(
+                children: [
+                  _buildDetailRow("Name", widget.booking.userName, textColor),
+                  const Divider(height: 24),
+                  _buildDetailRow("Phone", widget.booking.userPhone, textColor),
+                ],
+              ),
+            ),
+            const SizedBox(height: 32),
+
+            // 5. PAYMENT SUMMARY
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1565C0).withOpacity(isDark ? 0.2 : 0.05),
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text("Total Amount",
+                      style: GoogleFonts.poppins(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: textColor)),
+                  Text("\$${widget.booking.totalAmount.toStringAsFixed(2)}",
+                      style: GoogleFonts.poppins(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w900,
+                          color: const Color(0xFF1565C0))),
+                ],
+              ),
+            ),
+            const SizedBox(height: 40),
+
+            // 6. ACTION BUTTONS
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: _isLoadingHotel ? null : _viewHotel,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1565C0),
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+                child: _isLoadingHotel
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                            color: Colors.white, strokeWidth: 2))
+                    : Text("View Hotel",
+                        style: GoogleFonts.poppins(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white)),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            if (!isCancelled)
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  onPressed: _isCancelling ? null : _cancelBooking,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                  ),
+                  child: _isCancelling
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(
+                              color: Colors.red, strokeWidth: 2))
+                      : Text("Cancel Booking",
+                          style: GoogleFonts.poppins(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.redAccent)),
+                ),
+              ),
+
+            const SizedBox(height: 40),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionTitle(String title, Color textColor) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12.0),
+      child: Text(
+        title,
+        style: GoogleFonts.poppins(
+            fontSize: 18, fontWeight: FontWeight.w900, color: textColor),
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value, Color textColor) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label,
+            style: GoogleFonts.poppins(fontSize: 14, color: Colors.grey)),
+        Flexible(
           child: Text(
-            text,
-            style: theme.textTheme.bodyMedium,
+            value,
+            textAlign: TextAlign.right,
+            style: GoogleFonts.poppins(
+                fontSize: 14, fontWeight: FontWeight.w600, color: textColor),
           ),
         ),
       ],

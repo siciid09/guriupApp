@@ -1,6 +1,7 @@
 // lib/src/features/hotels/screens/hotel_filter_sheet.dart
 
 import 'package:flutter/material.dart';
+import 'package:guriup/src/core/language_provider.dart';
 import 'package:intl/intl.dart';
 
 // A model to hold the state of our filters
@@ -8,15 +9,15 @@ class HotelFilter {
   RangeValues priceRange;
   Set<String> amenities;
   double minRating;
-  String? city; // Added for location filtering
+  String? city;
+  bool onlyPremium; // ✅ NEW: PlanTier filter
 
-  // --- MODIFIED CONSTRUCTOR ---
   HotelFilter({
     this.priceRange = const RangeValues(50, 1000),
-    Set<String>? amenities, // Make the parameter nullable
+    Set<String>? amenities,
     this.minRating = 3.0,
     this.city,
-    // Use an initializer list to create a mutable set if the parameter is null
+    this.onlyPremium = false, // ✅ Default to showing everyone
   }) : this.amenities = amenities ?? {};
 
   HotelFilter copy() {
@@ -25,6 +26,7 @@ class HotelFilter {
       amenities: Set<String>.from(amenities),
       minRating: minRating,
       city: city,
+      onlyPremium: onlyPremium,
     );
   }
 }
@@ -72,6 +74,21 @@ class _HotelFilterSheetState extends State<HotelFilterSheet> {
           body: ListView(
             padding: const EdgeInsets.all(20.0),
             children: [
+              // ✅ NEW: Premium Filter Toggle
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Premium Partners Only',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('Show only verified hotels and resorts'),
+                secondary: const Icon(Icons.workspace_premium_rounded,
+                    color: Colors.amber),
+                value: _tempFilter.onlyPremium,
+                activeColor: theme.primaryColor,
+                onChanged: (val) =>
+                    setState(() => _tempFilter.onlyPremium = val),
+              ),
+              const Divider(),
+              const SizedBox(height: 16),
               _buildSectionTitle('Price Range (per night)', theme),
               _buildPriceSlider(theme),
               const SizedBox(height: 24),
@@ -137,9 +154,12 @@ class _HotelFilterSheetState extends State<HotelFilterSheet> {
             format.format(_tempFilter.priceRange.end),
           ),
           onChanged: (values) {
-            setState(() {
-              _tempFilter.priceRange = values;
-            });
+            // ✅ FIX: Prevent red screen assertion crash if values cross
+            if (values.start <= values.end) {
+              setState(() {
+                _tempFilter.priceRange = values;
+              });
+            }
           },
         ),
         Padding(
@@ -211,8 +231,12 @@ class _HotelFilterSheetState extends State<HotelFilterSheet> {
   }
 
   Widget _buildBottomBar(BuildContext context, ThemeData theme) {
+    final bottomPadding =
+        MediaQuery.of(context).padding.bottom; // ✅ Safe Area Fix
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      // ✅ Dynamic bottom padding prevents overlap
+      padding: EdgeInsets.fromLTRB(
+          16, 16, 16, bottomPadding > 0 ? bottomPadding + 16 : 32),
       decoration: BoxDecoration(
         color: theme.cardColor,
         border: Border(top: BorderSide(color: theme.dividerColor)),
@@ -229,8 +253,8 @@ class _HotelFilterSheetState extends State<HotelFilterSheet> {
           // Return the selected filters to the previous screen
           Navigator.pop(context, _tempFilter);
         },
-        child: const Text('Apply Filters',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        child: Text(context.tr('apply_filters'), // ✅ Localized
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
       ),
     );
   }

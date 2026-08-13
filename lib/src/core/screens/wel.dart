@@ -2,9 +2,12 @@
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:guriup/src/features/auth/screens/signup.dart'; // Ensure this path is correct
+import 'package:guriup/src/core/language_provider.dart';
+// REMOVED: import 'package:guriup/src/features/auth/screens/signup.dart';
+import 'package:guriup/src/features/propert/screens/main_container.dart'; // ADDED: New Destination
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:math'; // Needed for the sin function for floating effect
+import 'dart:math';
 
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
@@ -20,12 +23,10 @@ class WelcomeScreen extends StatelessWidget {
       backgroundColor: Colors.white,
       body: Column(
         children: [
-          // Top 50%: The new animated image holder
           const Expanded(
             flex: 1,
-            child: AnimatedHeader(), // Using our new animated widget
+            child: AnimatedHeader(),
           ),
-          // Bottom 50%: Text Holder (no changes needed here)
           Expanded(
             flex: 1,
             child: _InfoCard(
@@ -39,7 +40,6 @@ class WelcomeScreen extends StatelessWidget {
 }
 
 /// A stateful widget to manage the animation for the header.
-/// This widget contains the logic for the continuous rotation.
 class AnimatedHeader extends StatefulWidget {
   const AnimatedHeader({super.key});
 
@@ -54,18 +54,15 @@ class _AnimatedHeaderState extends State<AnimatedHeader>
   @override
   void initState() {
     super.initState();
-    // The controller manages the animation timing.
-    // We set it to a long duration for a slow, graceful orbit
-    // and tell it to .repeat() for a non-ending loop.
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 30), // Slower orbit
+      duration: const Duration(seconds: 30),
     )..repeat();
   }
 
   @override
   void dispose() {
-    _controller.dispose(); // Always dispose controllers to prevent memory leaks
+    _controller.dispose();
     super.dispose();
   }
 
@@ -86,14 +83,11 @@ class _AnimatedHeaderState extends State<AnimatedHeader>
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // This RotationTransition rotates the entire stack of houses,
-          // creating the circular orbit effect for the group.
           RotationTransition(
             turns: _controller,
             child: AnimatedBuilder(
               animation: _controller,
               builder: (context, child) {
-                // The Stack holds all houses. It rotates as one unit.
                 return Stack(
                   alignment: Alignment.center,
                   children: [
@@ -141,7 +135,6 @@ class _AnimatedHeaderState extends State<AnimatedHeader>
               },
             ),
           ),
-          // The man image is placed on top and does not animate.
           Positioned(
             bottom: 0,
             child: Image.asset('assets/images/man2.png',
@@ -154,9 +147,8 @@ class _AnimatedHeaderState extends State<AnimatedHeader>
 }
 
 /// A stateless widget for the individual houses.
-/// It receives the animation value from its parent to coordinate its movement.
 class _FloatingHouse extends StatelessWidget {
-  final double animationValue; // A value from 0.0 to 1.0 from the controller
+  final double animationValue;
   final String imagePath;
   final double? top, left, right;
   final double scale;
@@ -174,7 +166,6 @@ class _FloatingHouse extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Calculate a smooth vertical "bobbing" motion using a sine wave.
     final double yOffset = sin(animationValue * 2 * pi) * 10;
 
     return Positioned(
@@ -182,11 +173,8 @@ class _FloatingHouse extends StatelessWidget {
       left: left,
       right: right,
       child: Transform.translate(
-        // Apply the vertical bobbing motion
         offset: Offset(0, yOffset),
         child: Transform.rotate(
-          // Apply a counter-rotation to keep the house facing forward
-          // while it orbits. The angle is negative to oppose the parent's rotation.
           angle: -animationValue * 2 * pi,
           child: Transform.scale(
             scale: scale,
@@ -214,13 +202,111 @@ class _FloatingHouse extends StatelessWidget {
 }
 
 /// The bottom card with text and the "Get Started" button.
-/// This widget does not need any changes.
 class _InfoCard extends StatelessWidget {
   final Future<void> Function() markWelcomeScreenAsSeen;
 
   const _InfoCard({
     required this.markWelcomeScreenAsSeen,
   });
+
+  void _showLanguageSelector(BuildContext context) {
+    final langProvider = Provider.of<LanguageProvider>(context, listen: false);
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      isDismissible: false, // Forces user to pick a language
+      enableDrag: false,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.all(28),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 48,
+              height: 5,
+              decoration: BoxDecoration(
+                color: Colors.grey[300],
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            const SizedBox(height: 28),
+            Text(
+              "Select Language",
+              style: GoogleFonts.poppins(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: Colors.black,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              "Choose your preferred language to continue.",
+              style: GoogleFonts.poppins(
+                fontSize: 14,
+                color: Colors.grey[600],
+              ),
+            ),
+            const SizedBox(height: 28),
+            _buildLangTile(ctx, 'en', 'English', '🇺🇸', langProvider, context),
+            const SizedBox(height: 16),
+            _buildLangTile(ctx, 'so', 'Soomaali', '🇸🇴', langProvider, context),
+            SizedBox(height: MediaQuery.of(ctx).padding.bottom + 10),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLangTile(BuildContext bottomSheetContext, String code, String name,
+      String flag, LanguageProvider provider, BuildContext mainContext) {
+    return InkWell(
+      onTap: () async {
+        provider.setLanguage(code);
+        await markWelcomeScreenAsSeen(); // Mark seen ONLY after choosing
+        
+        if (mainContext.mounted) {
+          Navigator.pop(bottomSheetContext); // Dismiss Sheet
+          Navigator.of(mainContext).pushReplacement(
+            MaterialPageRoute(builder: (context) => const MainContainerScreen()),
+          );
+        }
+      },
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 24),
+        decoration: BoxDecoration(
+          color: const Color(0xFF6366F1).withOpacity(0.08),
+          border: Border.all(
+              color: const Color(0xFF6366F1).withOpacity(0.5), width: 1.5),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            Text(flag, style: const TextStyle(fontSize: 26)),
+            const SizedBox(width: 20),
+            Expanded(
+              child: Text(
+                name,
+                style: GoogleFonts.poppins(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: const Color(0xFF6366F1),
+                ),
+              ),
+            ),
+            const Icon(Icons.arrow_forward_ios_rounded,
+                color: Color(0xFF6366F1), size: 20),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -275,14 +361,9 @@ class _InfoCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () async {
-                  await markWelcomeScreenAsSeen();
-                  if (context.mounted) {
-                    Navigator.of(context).pushReplacement(
-                      MaterialPageRoute(
-                          builder: (context) => const AuthScreen()),
-                    );
-                  }
+                onPressed: () {
+                  // --- SHOW LANGUAGE SELECTION SHEET INSTEAD OF AUTO-ROUTING ---
+                  _showLanguageSelector(context);
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF6366F1),

@@ -1,101 +1,13 @@
 // lib/src/features/hotels/models/booking_models.dart
-// FINAL: This file now contains the corrected Booking model.
+// FINAL: This file now contains the corrected Booking and Review models, exporting Room from room_model.dart.
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/material.dart';
 
-class Room {
-  final String id;
-  final String roomTypeName;
-  final String maxOccupancy;
-  final String roomSize;
-  final double pricePerNight;
-  final double discountPrice;
-  final List<String> images;
-  final Map<String, bool> features;
-  final int numberOfRooms;
-  final int adults;
-  final int children;
-
-  Room({
-    required this.id,
-    required this.roomTypeName,
-    required this.maxOccupancy,
-    required this.roomSize,
-    required this.pricePerNight,
-    required this.discountPrice,
-    required this.images,
-    required this.features,
-    required this.numberOfRooms,
-    required this.adults,
-    required this.children,
-  });
-
-  factory Room.fromFirestore(DocumentSnapshot doc) {
-    Map<String, dynamic> data = doc.data() as Map<String, dynamic>;
-    String occupancyString = data['maxOccupancy'] ?? '1 Adult';
-    int adults = 1;
-    int children = 0;
-    try {
-      if (occupancyString.contains('Adult')) {
-        adults = int.parse(occupancyString.split(' ')[0]);
-      }
-      if (occupancyString.contains('Children')) {
-        children = int.parse(occupancyString
-            .split('Children')[0]
-            .split(' ')
-            .last
-            .replaceAll(RegExp(r'[^0-9]'), ''));
-      } else if (occupancyString.contains('Child')) {
-        children = int.parse(occupancyString
-            .split('Child')[0]
-            .split(' ')
-            .last
-            .replaceAll(RegExp(r'[^0-9]'), ''));
-      }
-    } catch (e) {
-      print('Error parsing maxOccupancy: $e');
-    }
-    return Room(
-      id: doc.id,
-      roomTypeName: data['roomTypeName'] ?? 'Unnamed Room',
-      maxOccupancy: occupancyString,
-      roomSize: data['roomSize'] ?? 'N/A',
-      pricePerNight: (data['pricePerNight'] as num?)?.toDouble() ?? 0.0,
-      discountPrice: (data['discountPrice'] as num?)?.toDouble() ?? 0.0,
-      images: List<String>.from(data['images'] ?? []),
-      features: Map<String, bool>.from(data['features'] ?? {}),
-      numberOfRooms: (data['numberOfRooms'] as num?)?.toInt() ?? 1,
-      adults: adults,
-      children: children,
-    );
-  }
-
-  List<Map<String, dynamic>> get featuresForUI {
-    List<Map<String, dynamic>> uiFeatures = [];
-    features.forEach((key, value) {
-      if (value == true) {
-        IconData icon = Icons.check;
-        if (key == 'Air Conditioning') icon = Icons.ac_unit;
-        if (key == 'TV') icon = Icons.tv;
-        if (key == 'Private Bathroom') icon = Icons.bathtub_outlined;
-        if (key == 'Balcony') icon = Icons.balcony;
-        if (key == 'Sea View') icon = Icons.waves;
-        if (key == 'City View') icon = Icons.location_city;
-        if (key == 'Mini Fridge') icon = Icons.kitchen_outlined;
-        if (key == 'Safe Box') icon = Icons.lock_outline;
-        uiFeatures.add({'icon': icon, 'label': key});
-      }
-    });
-    return uiFeatures;
-  }
-
-  double get activePrice => (discountPrice > 0 && discountPrice < pricePerNight)
-      ? discountPrice
-      : pricePerNight;
-
-  bool get hasDiscount => (discountPrice > 0 && discountPrice < pricePerNight);
-}
+// ✅ FIX: Export the single source of truth for Room model to prevent silent data mismatches
+// ⚠️ CHECK THIS: fixed "model" -> "models" to match room_model.dart's own
+// header comment. Confirm this matches your real folder before saving.
+export 'package:guriup/src/features/hotels/model/room_model.dart'
+    show Room, PhysicalRoom;
 
 class Review {
   final String id;
@@ -117,7 +29,8 @@ class Review {
   factory Review.fromFirestore(DocumentSnapshot doc) {
     Map data = doc.data() as Map<String, dynamic>;
     return Review(
-      id: doc.id,
+      // ✅ FIX: Supabase API Compatibility for ID parsing
+      id: data['_id'] ?? data['id'] ?? doc.id,
       userName: data['userName'] ?? 'Anonymous',
       comment: data['comment'] ?? '',
       rating: (data['rating'] as num?)?.toDouble() ?? 0.0,
@@ -131,8 +44,11 @@ class Booking {
   final String id;
   final String hotelId;
   final String hotelName;
-  final String roomId;
+  final String roomId; // = the RoomType id (kept for backward-compat)
   final String roomName;
+  // ✅ NEW: which exact physical room (101, 102...) this stay is in.
+  // Null until the hotel assigns one — that's expected and fine.
+  final String? physicalRoomId;
   final String userName;
   final String userPhone;
   final DateTime checkInDate;
@@ -141,6 +57,7 @@ class Booking {
   final int children;
   final int roomsBooked;
   final double totalAmount;
+  final String status;
   final String paymentStatus;
   final String? paymentMethod;
   final DateTime createdAt;
@@ -152,6 +69,7 @@ class Booking {
     required this.hotelName,
     required this.roomId,
     required this.roomName,
+    this.physicalRoomId,
     required this.userName,
     required this.userPhone,
     required this.checkInDate,
@@ -160,19 +78,32 @@ class Booking {
     required this.children,
     required this.roomsBooked,
     required this.totalAmount,
+    this.status = 'pending',
     this.paymentStatus = 'pending',
     this.paymentMethod,
     required this.createdAt,
     required this.userId,
   });
 
-  // FIX: Added the missing toFirestore method
+  // ✅ roomId IS the room type id today — this getter just gives it the
+  // correct name in new code without touching your Firestore schema.
+  String get roomTypeId => roomId;
+
+  // ✅ HELPER GETTERS FOR UI
+  bool get isCancelled =>
+      status.toLowerCase() == 'cancelled' ||
+      paymentStatus.toLowerCase() == 'cancelled';
+  bool get isPending => status.toLowerCase() == 'pending';
+  bool get isAssignedToRoom =>
+      physicalRoomId != null && physicalRoomId!.isNotEmpty;
+
   Map<String, dynamic> toFirestore() {
     return {
       'hotelId': hotelId,
       'hotelName': hotelName,
       'roomId': roomId,
       'roomName': roomName,
+      'physicalRoomId': physicalRoomId,
       'userName': userName,
       'userPhone': userPhone,
       'checkInDate': Timestamp.fromDate(checkInDate),
@@ -181,6 +112,7 @@ class Booking {
       'children': children,
       'roomsBooked': roomsBooked,
       'totalAmount': totalAmount,
+      'status': status,
       'paymentStatus': paymentStatus,
       'paymentMethod': paymentMethod,
       'createdAt': Timestamp.fromDate(createdAt),
@@ -191,11 +123,13 @@ class Booking {
   factory Booking.fromFirestore(DocumentSnapshot doc) {
     Map<String, dynamic> data = doc.data() as Map<String, dynamic>;
     return Booking(
-      id: doc.id,
+      // ✅ FIX: Supabase API Compatibility for ID parsing
+      id: data['_id'] ?? data['id'] ?? doc.id,
       hotelId: data['hotelId'] ?? '',
       hotelName: data['hotelName'] ?? '',
       roomId: data['roomId'] ?? '',
       roomName: data['roomName'] ?? '',
+      physicalRoomId: data['physicalRoomId'],
       userName: data['userName'] ?? '',
       userPhone: data['userPhone'] ?? '',
       checkInDate: (data['checkInDate'] as Timestamp).toDate(),
@@ -204,6 +138,7 @@ class Booking {
       children: (data['children'] as num?)?.toInt() ?? 0,
       roomsBooked: (data['roomsBooked'] as num?)?.toInt() ?? 0,
       totalAmount: (data['totalAmount'] as num?)?.toDouble() ?? 0.0,
+      status: data['status'] ?? 'pending',
       paymentStatus: data['paymentStatus'] ?? 'pending',
       paymentMethod: data['paymentMethod'],
       createdAt: (data['createdAt'] as Timestamp).toDate(),

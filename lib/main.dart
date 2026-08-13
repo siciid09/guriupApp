@@ -1,79 +1,162 @@
-// lib/main.dart
-
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
 import 'package:provider/provider.dart';
 
+// --- FINANCE APP IMPORT ---
 // Import all your providers
 import 'package:guriup/src/core/theme/themepro.dart';
 import 'package:guriup/src/features/propert/provider/filter_provider.dart';
 import 'package:guriup/src/features/propert/provider/fav_pov.dart';
 import 'package:guriup/src/features/propert/provider/notification_provider.dart';
 
+// ✅ ADDED: Import the new Language Provider
+//import 'package:guriup/src/core/localization/language_provider.dart';
+
 // Import your screens and configuration
 import 'package:guriup/firebase_options.dart';
 import 'package:guriup/src/features/auth/screens/wrapper.dart';
 import 'package:guriup/src/core/theme/app_theme.dart';
 
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  print("Handling a background message: ${message.messageId}");
+}
+
 Future<void> main() async {
-  // Ensure Flutter is initialized before any Firebase operations
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Firebase with the current platform's options
+  // 1. Initialize Firebase (Keep this awaited, it's fast enough)
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  // --- Firebase App Check activation block ---
-  await FirebaseAppCheck.instance.activate(
-    androidProvider:
-        kDebugMode ? AndroidProvider.debug : AndroidProvider.playIntegrity,
-  );
-  // --- End of App Check activation block ---
+  // 2. Setup Background Handler (Fast)
+  FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
-  // Run the main Flutter application, providing necessary ChangeNotifiers
+  // 3. DO NOT AWAIT SUBSCRIPTIONS HERE.
+  // Instead, launch the initialization in the background.
+  _initFirebaseServices();
+
+  // 4. Launch App Immediately
   runApp(
     MultiProvider(
       providers: [
-        // --- FIX: Provide the authentication state to the entire app ---
         StreamProvider<User?>(
           create: (context) => FirebaseAuth.instance.authStateChanges(),
           initialData: FirebaseAuth.instance.currentUser,
         ),
-        // --- END FIX ---
-
         ChangeNotifierProvider(create: (context) => ThemeProvider()),
         ChangeNotifierProvider(create: (context) => FilterProvider()),
         ChangeNotifierProvider(create: (context) => FavoriteProvider()),
         ChangeNotifierProvider(create: (context) => NotificationProvider()),
+    
+
+        // ✅ ADDED: Register the Language Provider here so the whole app can access it
+        ChangeNotifierProvider(create: (context) => LanguageProvider()),
+
+        // ✅ ADDED: The Live Wire! Global Subscription state
+        ChangeNotifierProvider(create: (context) => SubscriptionProvider()),
       ],
       child: const MyApp(),
     ),
   );
 }
 
+/// New function to handle network tasks without blocking the UI
+Future<void> _initFirebaseServices() async {
+  try {
+    FirebaseMessaging messaging = FirebaseMessaging.instance;
+
+    // Permissions
+    await messaging.requestPermission(
+      alert: true,
+      badge: true,
+      sound: true,
+    );
+
+    // Activations - These can take time, so we do them here
+    await FirebaseAppCheck.instance.activate(
+      androidProvider:
+          kDebugMode ? AndroidProvider.debug : AndroidProvider.playIntegrity,
+    );
+
+    // Topic Subscriptions
+    await messaging.subscribeToTopic("new_listings");
+    await messaging.subscribeToTopic("new_hotels");
+    await messaging.subscribeToTopic("discounts");
+
+    print("Firebase services initialized successfully in background.");
+  } catch (e) {
+    print("Non-critical initialization error: $e");
+    // App continues working even if this fails
+  }
+}
+
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
+  Future<void> _syncFcmToken(User? user) async {
+    if (user == null) return;
+    try {
+      // --- FIX: Explicitly request permission before getting the token ---
+      // This triggers the native iOS/Android 13+ popup asking "Allow Notifications?"
+      NotificationSettings settings =
+          await FirebaseMessaging.instance.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+
+      // Only attempt to get the token if they didn't explicitly decline
+      if (settings.authorizationStatus == AuthorizationStatus.authorized ||
+          settings.authorizationStatus == AuthorizationStatus.provisional) {
+        String? token = await FirebaseMessaging.instance.getToken();
+        if (token != null) {
+          await FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .set({'fcmToken': token}, SetOptions(merge: true));
+        }
+      } else {
+        print("User declined push notifications.");
+      }
+    } catch (e) {
+      print("Error syncing FCM token: $e");
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Access the ThemeProvider to control the app's theme mode
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final user = Provider.of<User?>(context);
+
+    // Sync token when user changes
+    if (user != null) {
+      _syncFcmToken(user);
+    }
+
+    // Foreground listener
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      if (message.notification != null && kDebugMode) {
+        print('Foreground Message: ${message.notification!.title}');
+      }
+    });
 
     return MaterialApp(
-      debugShowCheckedModeBanner: false, // Set to false for production
-      title: 'GuriUp', // Application title
-      // Define light theme using AppTheme
+      debugShowCheckedModeBanner: false,
+      title: 'GuriUp',
       theme: AppTheme.getThemeData(isDark: false),
-      // Define dark theme using AppTheme
       darkTheme: AppTheme.getThemeData(isDark: true),
-      // Set the current theme mode based on ThemeProvider
       themeMode: themeProvider.themeMode,
-      // The initial screen of the application, which handles authentication routing
-      home: const Wrapper(), // Use the unified Wrapper here
+      home: const Wrapper(),
     );
   }
 }

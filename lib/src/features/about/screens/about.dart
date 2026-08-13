@@ -1,28 +1,33 @@
-// lib/src/features/profile/screens/about.dart (CORRECTED)
+// lib/src/features/profile/screens/about.dart
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/core/screens/wel.dart';
 import 'package:guriup/src/features/about/screens/userchats.dart';
 
 // --- Imports for all dashboards ---
 import 'package:guriup/src/features/admin/screens/agent_dashboard.dart';
 import 'package:guriup/src/features/admin/screens/hoteladmin.dart';
-import 'package:guriup/src/features/admin/screens/newdash/dashcont.dart'; // <-- IMPORT THE NEW SCREEN
+import 'package:guriup/src/features/admin/screens/newdash/dashcont.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscribe.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
+import 'package:guriup/src/features/propert/screens/notify.dart';
 // --- End Imports ---
-
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:provider/provider.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import 'package:guriup/src/core/theme/themepro.dart';
-import 'package:guriup/src/features/admin/screens/admin_login.dart';
 import 'package:guriup/src/features/propert/provider/filter_provider.dart';
 import 'package:guriup/src/features/hotels/screens/mybookings.dart';
 import 'package:guriup/src/features/profile/screens/edit_profile_screen.dart';
 import 'package:guriup/src/features/profile/screens/about_us_screen.dart';
-import 'package:guriup/src/features/auth/screens/wrapper.dart';
+import 'package:guriup/src/features/auth/screens/signup.dart'; 
+import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 
 class AboutScreen extends StatefulWidget {
   const AboutScreen({super.key});
@@ -37,6 +42,12 @@ class _AboutScreenState extends State<AboutScreen>
   bool _isLoading = true;
   bool _hasDataLoaded = false;
 
+  // --- INLINE EDITING STATE ---
+  bool _isEditing = false;
+  bool _isSaving = false;
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
+
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final GoogleSignIn _googleSignIn = GoogleSignIn();
@@ -47,8 +58,17 @@ class _AboutScreenState extends State<AboutScreen>
   @override
   void initState() {
     super.initState();
-    if (!_hasDataLoaded) {
-      _fetchUserData();
+    // Check if user is logged in before fetching data
+    if (_auth.currentUser != null) {
+      if (!_hasDataLoaded) {
+        _fetchUserData();
+      }
+    } else {
+      // If guest, stop loading immediately
+      setState(() {
+        _isLoading = false;
+        _hasDataLoaded = true;
+      });
     }
   }
 
@@ -66,7 +86,11 @@ class _AboutScreenState extends State<AboutScreen>
     try {
       final doc = await _firestore.collection('users').doc(user.uid).get();
       if (doc.exists && mounted) {
-        setState(() => _userData = doc.data());
+        setState(() {
+          _userData = doc.data();
+          _nameCtrl.text = _userData?['name'] ?? '';
+          _phoneCtrl.text = _userData?['phoneNumber'] ?? '';
+        });
       } else if (mounted) {
         setState(() {
           _userData = {
@@ -78,39 +102,150 @@ class _AboutScreenState extends State<AboutScreen>
         });
       }
     } catch (e) {
-      print("Error fetching user data: $e");
+      debugPrint("Error fetching user data: $e");
     } finally {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _hasDataLoaded = true; // Mark data as loaded
+          _hasDataLoaded = true;
         });
       }
     }
   }
 
-  /// Handles user logout by signing out from Firebase.
+// --- INLINE SAVE LOGIC ---
+  Future<void> _saveProfile() async {
+    if (_nameCtrl.text.trim().isEmpty) return;
+    setState(() => _isSaving = true);
+    try {
+      await _firestore.collection('users').doc(_auth.currentUser!.uid).update({
+        'name': _nameCtrl.text.trim(),
+        if (_phoneCtrl.text.isNotEmpty &&
+            (_userData?['phoneNumber'] == null ||
+                _userData?['phoneNumber'] == ''))
+          'phoneNumber': _phoneCtrl.text.trim(),
+      });
+      _fetchUserData(); // Refresh data
+      setState(() => _isEditing = false);
+    } catch (e) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text("Error saving: $e")));
+    } finally {
+      setState(() => _isSaving = false);
+    }
+  }
+
+  /// Handles user logout with a MODERN Custom Dialog
   Future<void> _logout() async {
-    final bool? confirmLogout = await showDialog<bool>(
+    final theme = Theme.of(context);
+
+    // Custom Modern Dialog
+    final bool? confirmLogout = await showGeneralDialog<bool>(
       context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: const Text('Confirm Logout'),
-          content: const Text('Are you sure you want to log out?'),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
+      barrierDismissible: true,
+      barrierLabel: 'Logout',
+      barrierColor: Colors.black.withOpacity(0.5),
+      transitionDuration: const Duration(milliseconds: 250),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return Center(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: MediaQuery.of(context).size.width * 0.85,
+              padding: const EdgeInsets.all(28),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(28),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.12),
+                    blurRadius: 30,
+                    offset: const Offset(0, 15),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: Colors.red.withOpacity(0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.logout_rounded,
+                        size: 36, color: Colors.red),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Log Out?',
+                    style: GoogleFonts.poppins(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: theme.textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Are you sure you want to log out of your account?',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.poppins(
+                      fontSize: 15,
+                      color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 30),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () => Navigator.of(context).pop(false),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            backgroundColor: theme.scaffoldBackgroundColor,
+                          ),
+                          child: Text(
+                            'Cancel',
+                            style: GoogleFonts.poppins(
+                              color: theme.textTheme.bodyLarge?.color,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () => Navigator.of(context).pop(true),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            elevation: 0,
+                            backgroundColor: Colors.red,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          child: Text(
+                            'Logout',
+                            style: GoogleFonts.poppins(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Logout',
-                  style: TextStyle(
-                      color: Colors.red, fontWeight: FontWeight.bold)),
-            ),
-          ],
+          ),
         );
       },
     );
@@ -121,7 +256,7 @@ class _AboutScreenState extends State<AboutScreen>
 
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (context) => const Wrapper()),
+          MaterialPageRoute(builder: (context) => const AuthScreen()),
           (Route<dynamic> route) => false,
         );
       }
@@ -146,10 +281,18 @@ class _AboutScreenState extends State<AboutScreen>
     if (await canLaunchUrl(url)) {
       await launchUrl(url, mode: LaunchMode.externalApplication);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open $urlString')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open $urlString')),
+        );
+      }
     }
+  }
+
+  void _navigateToLogin() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (context) => const AuthScreen()),
+    );
   }
 
   @override
@@ -157,6 +300,9 @@ class _AboutScreenState extends State<AboutScreen>
     super.build(context);
     final theme = Theme.of(context);
     final themeProvider = Provider.of<ThemeProvider>(context);
+
+    // Check if user is Guest
+    final bool isGuest = _auth.currentUser == null;
 
     // Get the user's role, default to 'user'
     final String userRole = _userData?['role'] ?? 'user';
@@ -172,227 +318,626 @@ class _AboutScreenState extends State<AboutScreen>
         'No phone number linked';
 
     return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text("Profile & Settings"),
+        title: Text(
+          "Profile",
+          style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 22),
+        ),
         centerTitle: true,
-        actions: [
-          if (_auth.currentUser != null)
-            IconButton(
-              icon: const Icon(Icons.edit_outlined),
-              onPressed: _navigateToEditProfile,
-            ),
-        ],
+        elevation: 0,
+        backgroundColor: theme.scaffoldBackgroundColor,
+        foregroundColor: theme.textTheme.bodyLarge?.color,
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
+          ? Center(child: CircularProgressIndicator(color: theme.primaryColor))
+          : SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
               padding:
-                  const EdgeInsets.symmetric(horizontal: 16.0, vertical: 20.0),
-              children: [
-                _buildUserProfileHeader(userName, userEmail, userPhone),
-                const SizedBox(height: 30),
-                _buildSectionTitle("General"),
-                _buildOptionCard(
-                  icon: themeProvider.themeMode == ThemeMode.dark
-                      ? Icons.dark_mode_outlined
-                      : Icons.light_mode_outlined,
-                  title: "Dark Mode",
-                  trailing: Switch.adaptive(
-                    value: themeProvider.themeMode == ThemeMode.dark,
-                    onChanged: (value) => themeProvider.toggleTheme(value),
-                    activeColor: theme.primaryColor,
-                  ),
-                  onTap: () => themeProvider
-                      .toggleTheme(themeProvider.themeMode != ThemeMode.dark),
-                ),
-                _buildOptionCard(
-                  icon: Icons.favorite_border,
-                  title: "My Favorites",
-                  onTap: () =>
-                      Provider.of<FilterProvider>(context, listen: false)
-                          .changeTab(3),
-                ),
-                _buildOptionCard(
-                  icon: Icons.receipt_long_outlined,
-                  title: "My Bookings",
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                          builder: (context) => const MyBookingsScreen()),
-                    );
-                  },
-                ),
+                  const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
+              child: Column(
+                children: [
+                  // DUAL STATE HEADER: Guest Card or User Profile
+                  if (isGuest)
+                    _buildGuestHeader()
+                  else
+                    _buildUserProfileHeader(userName, userEmail, userPhone),
 
-                //######################################################
-                //--- NEW WIDGET ADDED HERE ---
-                //######################################################
-                _buildOptionCard(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  title: "My Chats",
-                  onTap: () {
-                    Navigator.of(context).push(MaterialPageRoute(
-                      builder: (context) => const UserChatsScreen(),
-                    ));
-                  },
-                ),
-                //######################################################
+                  const SizedBox(height: 32),
 
-                // --- FIX: Checking for the correct role names ---
-                // Users with 'user' role will see none of these.
+                  _buildSectionTitle(context.tr('general')),
 
-                // 1. Show "Admin Dashboard " button ONLY for 'admin'
-                if (userRole == 'admin')
+                  // NEW: Language Switcher with Modern Popup
                   _buildOptionCard(
-                    icon: Icons.admin_panel_settings_outlined,
-                    title: "Admin Dashboard",
-                    onTap: () {
-                      Navigator.of(context).push(MaterialPageRoute(
-                        builder: (context) => const DashboardScreen(),
-                      ));
-                    },
-                  ),
-
-                // 2. Show "Agent Dashboard" button ONLY for 'reagent'
-                if (userRole == 'reagent') // <-- FIX: Changed from 'agent'
-                  _buildOptionCard(
-                    icon: Icons.support_agent,
-                    title: "Agent Dashboard",
-                    onTap: () {
-                      Navigator.of(context).push(MaterialPageRoute(
-                        builder: (context) => const AgentDashboardScreen(),
-                      ));
-                    },
-                  ),
-
-                // 3. Show "Hotel Management" button ONLY for 'hoadmin'
-                if (userRole ==
-                    'hoadmin') // <-- FIX: Changed from 'hotel_admin'
-                  _buildOptionCard(
-                    icon: Icons.hotel,
-                    title: "Hotel Management",
-                    onTap: () {
-                      Navigator.of(context).push(MaterialPageRoute(
-                        builder: (context) => const HotelAdminScreen(),
-                      ));
-                    },
-                  ),
-                // --- END FIX ---
-
-                const SizedBox(height: 30),
-                _buildSectionTitle("About"),
-                _buildOptionCard(
-                  icon: Icons.code_outlined,
-                  title: "About Developer",
-                  onTap: () => _showDeveloperInfoPopup(context),
-                ),
-                _buildOptionCard(
-                  icon: Icons.info_outline,
-                  title: "About Us",
-                  onTap: () {
-                    Navigator.of(context).push(MaterialPageRoute(
-                        builder: (context) => const AboutUsScreen()));
-                  },
-                ),
-                _buildOptionCard(
-                  icon: Icons.security_outlined,
-                  title: "Privacy Policy",
-                  onTap: () => _launchURL(
-                      'https://guriuo.github.io/privacy-policy.html'),
-                ),
-                _buildOptionCard(
-                  icon: Icons.gavel_outlined,
-                  title: "Terms of Service",
-                  onTap: () =>
-                      _launchURL('https://guriuo.github.io/terms.html'),
-                ),
-                const SizedBox(height: 30),
-                GestureDetector(
-                  onTap: _logout,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    decoration: BoxDecoration(
-                      color: Colors.red.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    icon: Icons.language_rounded,
+                    title: context.tr('language'), 
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.logout, color: Colors.red),
-                        SizedBox(width: 10),
-                        Text("Logout",
-                            style: TextStyle(
-                                color: Colors.red,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16)),
+                        Text(
+                          Provider.of<LanguageProvider>(context)
+                                      .currentLanguage ==
+                                  'en'
+                              ? 'English 🇺🇸'
+                              : 'Soomaali 🇸🇴',
+                          style: GoogleFonts.poppins(
+                            color: theme.primaryColor,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(Icons.keyboard_arrow_down_rounded,
+                            color: theme.disabledColor, size: 22),
                       ],
                     ),
+                    onTap: () => _showLanguageSelector(context), 
                   ),
-                ),
-              ],
+
+                  // NEW: Notifications
+                  if (!isGuest)
+                    _buildOptionCard(
+                      icon: Icons.notifications_none_rounded,
+                      title: context.tr('notifications'),
+                      onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const NotificationsScreen())),
+                    ),
+
+                  // NEW: Location Selector
+                  _buildOptionCard(
+                    icon: Icons.location_on_outlined,
+                    title: context.tr('your_location'), 
+                    onTap: () => LocationSelectorSheet.show(context),
+                  ),
+
+                  _buildOptionCard(
+                    icon: themeProvider.themeMode == ThemeMode.dark
+                        ? Icons.dark_mode_rounded
+                        : Icons.light_mode_rounded,
+                    title: context.tr('dark_mode'),
+                    trailing: Switch.adaptive(
+                      value: themeProvider.themeMode == ThemeMode.dark,
+                      onChanged: (value) => themeProvider.toggleTheme(value),
+                      activeColor: theme.primaryColor,
+                    ),
+                    onTap: () => themeProvider
+                        .toggleTheme(themeProvider.themeMode != ThemeMode.dark),
+                  ),
+
+                  if (!isGuest) ...[
+                    const SizedBox(height: 32),
+                    
+                    _buildSectionTitle('Management & Tools'),
+
+                    // --- REORDERED: Role-Based Management Above Promote ---
+                    if (userRole == 'admin')
+                      _buildOptionCard(
+                          icon: Icons.admin_panel_settings_rounded,
+                          title: context.tr('admin_dashboard'),
+                          isHighlight: true,
+                          onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (context) =>
+                                      const DashboardScreen()))),
+                    if (userRole == 'reagent')
+                      _buildOptionCard(
+                          icon: Icons.support_agent_rounded,
+                          title: context.tr('agent_dashboard'),
+                          isHighlight: true,
+                          onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (context) =>
+                                      const AgentDashboardScreen()))),
+                    if (userRole == 'hoadmin')
+                      _buildOptionCard(
+                          icon: Icons.hotel_rounded,
+                          title: context.tr('hotel_management'),
+                          isHighlight: true,
+                          onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (context) =>
+                                      const HotelAdminScreen()))),
+
+                    // --- NEW: Promote ---
+                    _buildOptionCard(
+                      icon: Icons.campaign_rounded,
+                      title: "Promote",
+                      isHighlight: true,
+                      onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const SubscriptionScreen())),
+                    ),
+
+                    // --- BRAND NEW BUTTON: Subscription Suite & History ---
+                    _buildOptionCard(
+                      icon: Icons.workspace_premium_rounded,
+                      title: "Subscription Suite",
+                      isHighlight: true,
+                      onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const SubscriptionScreen1s())),
+                    ),
+
+                   
+                    _buildOptionCard(
+                      icon: Icons.favorite_border_rounded,
+                      title: context.tr('my_favorites'),
+                      onTap: () =>
+                          Provider.of<FilterProvider>(context, listen: false)
+                              .changeTab(3),
+                    ),
+                    _buildOptionCard(
+                      icon: Icons.receipt_long_rounded,
+                      title: context.tr('my_bookings'),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (context) => const MyBookingsScreen())),
+                    ),
+                    _buildOptionCard(
+                      icon: Icons.chat_bubble_outline_rounded,
+                      title: context.tr('my_chats'),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (context) => const UserChatsScreen())),
+                    ),
+                  ],
+
+                  const SizedBox(height: 32),
+                  _buildSectionTitle(context.tr('about')),
+
+                  // NEW: Share App
+                  _buildOptionCard(
+                    icon: Icons.share_rounded,
+                    title: "Share App",
+                    onTap: () => Share.share(
+                        'Check out GuriUp! The best property & hotel app: https://play.google.com/store/apps/details?id=com.myguri.me'),
+                  ),
+
+                  // NEW: Rate Us
+                  _buildOptionCard(
+                    icon: Icons.star_rate_rounded,
+                    title: "Rate Us",
+                    onTap: () => _launchURL(
+                        'https://play.google.com/store/apps/details?id=com.myguri.me'),
+                  ),
+
+                  _buildOptionCard(
+                      icon: Icons.code_rounded,
+                      title: context.tr('about_developer'),
+                      onTap: () => _showDeveloperInfoPopup(context)),
+                  _buildOptionCard(
+                      icon: Icons.info_outline_rounded,
+                      title: context.tr('about_us'),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                          builder: (context) => const AboutUsScreen()))),
+                  _buildOptionCard(
+                      icon: Icons.security_rounded,
+                      title: context.tr('privacy_policy'),
+                      onTap: () => _launchURL(
+                          'https://guriuo.github.io/privacy-policy.html')),
+                  _buildOptionCard(
+                      icon: Icons.gavel_rounded,
+                      title: context.tr('terms_of_service'),
+                      onTap: () =>
+                          _launchURL('https://guriuo.github.io/terms.html')),
+
+                  const SizedBox(height: 36),
+
+                  if (!isGuest)
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: _logout,
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          decoration: BoxDecoration(
+                            color: Colors.red.withOpacity(0.06),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                                color: Colors.red.withOpacity(0.15), width: 1.5),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.logout_rounded,
+                                  color: Colors.red, size: 22),
+                              const SizedBox(width: 12),
+                              Text(context.tr('logout'),
+                                  style: GoogleFonts.poppins(
+                                      color: Colors.red,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 16)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  const SizedBox(height: 50),
+                ],
+              ),
             ),
     );
   }
 
-  // --- Helper widgets ---
-  // (All helper widgets _buildUserProfileHeader, _buildOptionCard, etc. remain unchanged)
+  // --- Helper Widgets ---
+
+  Widget _buildGuestHeader() {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(28),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 25,
+              offset: const Offset(0, 10))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: theme.primaryColor.withOpacity(0.1),
+              shape: BoxShape.circle,
+            ),
+            child:
+                Icon(Icons.login_rounded, size: 44, color: theme.primaryColor),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            "Welcome to GuriUp!",
+            style: GoogleFonts.poppins(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              color: theme.textTheme.bodyLarge?.color,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            "Sign in to manage your bookings, save favorites, and chat with agents.",
+            textAlign: TextAlign.center,
+            style: GoogleFonts.poppins(
+              fontSize: 15,
+              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 28),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: _navigateToLogin, 
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                backgroundColor: theme.primaryColor,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              child: Text(
+                "Login / Sign Up",
+                style: GoogleFonts.poppins(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildUserProfileHeader(
       String userName, String userEmail, String userPhone) {
     final theme = Theme.of(context);
+    final hasPhone =
+        userPhone != 'No phone number linked' && userPhone.isNotEmpty;
+
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
         color: theme.cardColor,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.05)),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.05),
-              blurRadius: 10,
-              spreadRadius: 1)
+              color: Colors.black.withOpacity(0.04),
+              blurRadius: 25,
+              offset: const Offset(0, 10))
         ],
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            radius: 35,
-            backgroundColor: theme.primaryColor,
-            child: Text(
-              userName.isNotEmpty ? userName[0].toUpperCase() : 'G',
-              style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 30,
-                  fontWeight: FontWeight.bold),
+          // Avatar
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                  color: theme.primaryColor.withOpacity(0.3), width: 2.5),
+            ),
+            child: CircleAvatar(
+              radius: 36,
+              backgroundColor: theme.primaryColor,
+              child: Text(
+                userName.isNotEmpty ? userName[0].toUpperCase() : 'G',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 30,
+                    fontWeight: FontWeight.bold),
+              ),
             ),
           ),
           const SizedBox(width: 20),
+          // Info / Editor
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(userName, style: theme.textTheme.headlineSmall),
-                const SizedBox(height: 5),
-                Text(userEmail, style: theme.textTheme.bodyMedium),
-                if (userPhone != 'No phone number linked' && userPhone != '')
-                  Text(userPhone, style: theme.textTheme.bodyMedium),
-                if (userPhone == 'No phone number linked' &&
-                    _auth.currentUser != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8.0),
-                    child: TextButton(
-                      onPressed: () {
-                        _navigateToEditProfile();
-                      },
-                      child: Text(
-                        'Link a phone',
-                        style: GoogleFonts.poppins(
-                            color: Colors.blue, fontWeight: FontWeight.bold),
+            child: _isEditing
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("Edit Profile",
+                          style: GoogleFonts.poppins(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                              color: theme.primaryColor)),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: _nameCtrl,
+                        style: GoogleFonts.poppins(fontSize: 15),
+                        decoration: InputDecoration(
+                          labelText: 'Full Name',
+                          prefixIcon: Icon(Icons.person_outline,
+                              size: 20, color: theme.primaryColor),
+                          filled: true,
+                          fillColor: theme.scaffoldBackgroundColor,
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none),
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 16),
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 14),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 16),
+                        decoration: BoxDecoration(
+                            color: theme.scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(14)),
+                        child: Row(
+                          children: [
+                            Icon(Icons.email_outlined,
+                                size: 20, color: Colors.grey[500]),
+                            const SizedBox(width: 12),
+                            Expanded(
+                                child: Text(userEmail,
+                                    style: GoogleFonts.poppins(
+                                        fontSize: 14,
+                                        color: Colors.grey[500]))),
+                            Icon(Icons.lock_outline,
+                                size: 16, color: Colors.grey[400])
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        controller: _phoneCtrl,
+                        enabled: !hasPhone,
+                        style: GoogleFonts.poppins(
+                            fontSize: 15,
+                            color: !hasPhone ? null : Colors.grey),
+                        decoration: InputDecoration(
+                          labelText: 'Phone Number',
+                          prefixIcon: Icon(Icons.phone_outlined,
+                              size: 20,
+                              color:
+                                  !hasPhone ? theme.primaryColor : Colors.grey),
+                          suffixIcon: hasPhone
+                              ? Icon(Icons.lock_outline,
+                                  size: 16, color: Colors.grey[400])
+                              : null,
+                          filled: true,
+                          fillColor: theme.scaffoldBackgroundColor,
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none),
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                              child: OutlinedButton(
+                            onPressed: () => setState(() => _isEditing = false),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              side: BorderSide(color: Colors.grey[300]!),
+                            ),
+                            child: Text("Cancel",
+                                style: GoogleFonts.poppins(
+                                    color: Colors.grey[600],
+                                    fontWeight: FontWeight.bold)),
+                          )),
+                          const SizedBox(width: 14),
+                          Expanded(
+                              child: ElevatedButton(
+                            onPressed: _isSaving ? null : _saveProfile,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: theme.primaryColor,
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                              elevation: 0,
+                            ),
+                            child: _isSaving
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2.5, color: Colors.white))
+                                : Text("Save",
+                                    style: GoogleFonts.poppins(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold)),
+                          )),
+                        ],
+                      )
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const SizedBox(height: 4),
+                      Text(userName,
+                          style: GoogleFonts.poppins(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              color: theme.textTheme.bodyLarge?.color)),
+                      const SizedBox(height: 6),
+                      Text(userEmail,
+                          style: GoogleFonts.poppins(
+                              fontSize: 14,
+                              color: theme.textTheme.bodyMedium?.color
+                                  ?.withOpacity(0.7))),
+                      const SizedBox(height: 6),
+                      if (hasPhone)
+                        Text(userPhone,
+                            style: GoogleFonts.poppins(
+                                fontSize: 14,
+                                color: theme.textTheme.bodyMedium?.color
+                                    ?.withOpacity(0.7)))
+                      else
+                        InkWell(
+                          onTap: () => setState(() => _isEditing = true),
+                          child: Text('Verify Phone',
+                              style: GoogleFonts.poppins(
+                                  fontSize: 14,
+                                  color: Colors.redAccent,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                    ],
                   ),
-              ],
-            ),
           ),
+          // Pen Icon inside Card
+          if (!_isEditing)
+            IconButton(
+              icon: Icon(Icons.edit_rounded, color: theme.primaryColor, size: 24),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              onPressed: () => setState(() => _isEditing = true),
+            )
         ],
+      ),
+    );
+  }
+
+  void _showLanguageSelector(BuildContext context) {
+    final theme = Theme.of(context);
+    final langProvider = Provider.of<LanguageProvider>(context, listen: false);
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.all(28),
+        decoration: BoxDecoration(
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 48,
+              height: 5,
+              decoration: BoxDecoration(
+                color: Colors.grey[300],
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            const SizedBox(height: 28),
+            Text(
+              context.tr('select_language'), 
+              style: GoogleFonts.poppins(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+            ),
+            const SizedBox(height: 28),
+            _buildLangTile(ctx, 'en', 'English', '🇺🇸', langProvider, theme),
+            const SizedBox(height: 16),
+            _buildLangTile(ctx, 'so', 'Soomaali', '🇸🇴', langProvider, theme),
+            SizedBox(
+                height: MediaQuery.of(context).padding.bottom), 
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLangTile(BuildContext context, String code, String name,
+      String flag, LanguageProvider provider, ThemeData theme) {
+    final isSelected = provider.currentLanguage == code;
+    return InkWell(
+      onTap: () {
+        provider.setLanguage(code);
+        Navigator.pop(context);
+      },
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 24),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? theme.primaryColor.withOpacity(0.08)
+              : theme.cardColor,
+          border: Border.all(
+              color: isSelected
+                  ? theme.primaryColor.withOpacity(0.5)
+                  : theme.dividerColor.withOpacity(0.1),
+              width: isSelected ? 1.5 : 1.0),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            Text(flag, style: const TextStyle(fontSize: 26)),
+            const SizedBox(width: 20),
+            Expanded(
+              child: Text(
+                name,
+                style: GoogleFonts.poppins(
+                  fontSize: 17,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                  color: isSelected
+                      ? theme.primaryColor
+                      : theme.textTheme.bodyLarge?.color,
+                ),
+              ),
+            ),
+            if (isSelected)
+              Icon(Icons.check_circle_rounded, color: theme.primaryColor, size: 24),
+          ],
+        ),
       ),
     );
   }
@@ -401,124 +946,221 @@ class _AboutScreenState extends State<AboutScreen>
       {required IconData icon,
       required String title,
       required VoidCallback onTap,
-      Widget? trailing}) {
+      Widget? trailing,
+      bool isHighlight = false}) {
     final theme = Theme.of(context);
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        leading: Icon(icon, color: theme.textTheme.bodyMedium?.color),
-        title: Text(title, style: theme.textTheme.bodyLarge),
-        trailing: trailing ??
-            Icon(Icons.arrow_forward_ios,
-                size: 16, color: theme.textTheme.bodyMedium?.color),
-        onTap: onTap,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(
+        color: isHighlight
+            ? theme.primaryColor.withOpacity(0.06)
+            : theme.cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: isHighlight
+            ? Border.all(color: theme.primaryColor.withOpacity(0.2), width: 1.5)
+            : Border.all(color: theme.dividerColor.withOpacity(0.05)),
+        boxShadow: [
+          if (!isHighlight)
+            BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 15,
+              offset: const Offset(0, 5),
+            )
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(20),
+          splashColor: theme.primaryColor.withOpacity(0.1),
+          highlightColor: theme.primaryColor.withOpacity(0.05),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 24),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  color: isHighlight
+                      ? theme.primaryColor
+                      : theme.textTheme.bodyMedium?.color,
+                  size: 24,
+                ),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      fontSize: 16,
+                      fontWeight:
+                          isHighlight ? FontWeight.bold : FontWeight.w600,
+                      color: isHighlight
+                          ? theme.primaryColor
+                          : theme.textTheme.bodyLarge?.color,
+                    ),
+                  ),
+                ),
+                if (trailing != null)
+                  trailing
+                else
+                  Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 18,
+                    color: theme.disabledColor.withOpacity(0.5),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildSectionTitle(String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 8.0, bottom: 12.0, top: 8.0),
-      child: Text(
-        title.toUpperCase(),
-        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.bold,
-              letterSpacing: 1.2,
-              color: Colors.grey.shade500,
-            ),
+      padding: const EdgeInsets.only(left: 6.0, bottom: 16.0, top: 8.0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          title.toUpperCase(),
+          style: GoogleFonts.poppins(
+            fontWeight: FontWeight.bold,
+            fontSize: 13,
+            letterSpacing: 1.5,
+            color: Theme.of(context).disabledColor,
+          ),
+        ),
       ),
     );
   }
 
   void _showDeveloperInfoPopup(BuildContext context) {
     final theme = Theme.of(context);
-    showDialog(
+
+    // Modern Developer Popup
+    showGeneralDialog(
       context: context,
-      builder: (BuildContext context) {
-        return Dialog(
-          elevation: 0,
-          backgroundColor: Colors.transparent,
-          child: Container(
-            padding: const EdgeInsets.all(24.0),
-            decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(24.0)),
-            child: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircleAvatar(
-                      radius: 45,
-                      backgroundColor: Color(0xFF6366F1),
+      barrierDismissible: true,
+      barrierLabel: 'Developer Info',
+      barrierColor: Colors.black.withOpacity(0.6),
+      transitionDuration: const Duration(milliseconds: 300),
+      pageBuilder: (context, animation, secondaryAnimation) =>
+          Center(child: Container()),
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        return ScaleTransition(
+          scale: CurvedAnimation(parent: animation, curve: Curves.easeOutBack),
+          child: Dialog(
+            backgroundColor: Colors.transparent,
+            insetPadding: const EdgeInsets.all(24),
+            child: Container(
+              padding: const EdgeInsets.all(36.0),
+              decoration: BoxDecoration(
+                  color: theme.cardColor,
+                  borderRadius: BorderRadius.circular(36.0),
+                  boxShadow: [
+                    BoxShadow(
+                        color: Colors.black.withOpacity(0.15),
+                        blurRadius: 40,
+                        offset: const Offset(0, 20))
+                  ]),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: const LinearGradient(
+                            colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight),
+                        boxShadow: [
+                          BoxShadow(
+                              color: const Color(0xFF6366F1).withOpacity(0.4),
+                              blurRadius: 25,
+                              offset: const Offset(0, 12))
+                        ]),
+                    child: const CircleAvatar(
+                      radius: 46,
+                      backgroundColor: Colors.transparent,
                       child: Text('MO',
                           style: TextStyle(
                               fontSize: 36,
                               color: Colors.white,
                               fontWeight: FontWeight.bold)),
                     ),
-                    const SizedBox(height: 16),
-                    Text('Mubarik Osman',
-                        style: GoogleFonts.poppins(
-                            fontSize: 22, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 4),
-                    Text('Multi-IT Specialist',
-                        style: GoogleFonts.poppins(
-                            fontSize: 16, color: theme.primaryColor)),
-                    const SizedBox(height: 24),
-                    Text(
-                      'A passionate IT professional bridging robust backend development and stunning visual design to transform concepts into profitable digital realities.',
-                      textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 24),
+                  Text('Mubarik Osman',
                       style: GoogleFonts.poppins(
-                          height: 1.5,
-                          color: theme.textTheme.bodyMedium?.color),
-                    ),
-                    const SizedBox(height: 24),
-                    const Divider(),
-                    const SizedBox(height: 16),
-                    _buildContactRow(
-                        context, Icons.phone_outlined, '+252 63 322 7084'),
-                    const SizedBox(height: 12),
-                    _buildContactRow(
-                        context, Icons.email_outlined, 'info@garaadbixi.com'),
-                    const SizedBox(height: 12),
-                    _buildContactRow(
-                        context, Icons.language_outlined, 'aleencreatives.com'),
-                    const SizedBox(height: 24),
-                    ElevatedButton(
+                          fontSize: 24, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                        color: theme.primaryColor.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(24)),
+                    child: Text('Multi-IT Specialist',
+                        style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: theme.primaryColor)),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Bridging robust backend development and stunning visual design to transform concepts into digital realities.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.poppins(
+                        fontSize: 14,
+                        height: 1.7,
+                        color: theme.textTheme.bodyMedium?.color
+                            ?.withOpacity(0.8)),
+                  ),
+                  const SizedBox(height: 28),
+                  Divider(color: theme.dividerColor.withOpacity(0.4), thickness: 1),
+                  const SizedBox(height: 20),
+                  _buildContactRow(
+                      context, Icons.phone_android_rounded, '+252 63 322 7084'),
+                  const SizedBox(height: 14),
+                  _buildContactRow(
+                      context, Icons.email_outlined, 'info@mubarikosman.com'),
+                  const SizedBox(height: 14),
+                  _buildContactRow(context, Icons.language_rounded, 'mubarikosman.com'),
+                  const SizedBox(height: 32),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
                       onPressed: () async {
                         final Uri url = Uri.parse('https://wa.me/252633227084');
                         if (await canLaunchUrl(url)) {
                           await launchUrl(url,
                               mode: LaunchMode.externalApplication);
                         } else {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                                content: Text('Could not open WhatsApp.')),
-                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text('Could not open WhatsApp.')),
+                            );
+                          }
                         }
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: theme.primaryColor,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 40, vertical: 12),
+                        padding: const EdgeInsets.symmetric(vertical: 18),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(30)),
-                        elevation: 5,
+                            borderRadius: BorderRadius.circular(18)),
+                        elevation: 4,
                         shadowColor: theme.primaryColor.withOpacity(0.4),
                       ),
                       child: Text('Hire Me',
-                          style:
-                              GoogleFonts.poppins(fontWeight: FontWeight.w600)),
+                          style: GoogleFonts.poppins(
+                              fontWeight: FontWeight.bold, fontSize: 17)),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -532,8 +1174,8 @@ class _AboutScreenState extends State<AboutScreen>
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Icon(icon, color: theme.textTheme.bodyMedium?.color, size: 18),
-        const SizedBox(width: 8),
+        Icon(icon, color: theme.primaryColor, size: 20),
+        const SizedBox(width: 10),
         Text(text,
             style: GoogleFonts.poppins(
                 fontSize: 15, color: theme.textTheme.bodyMedium?.color)),

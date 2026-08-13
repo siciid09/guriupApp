@@ -1,10 +1,13 @@
 // lib/src/features/admin/screens/add_pro.dart
 
+import 'dart:convert';
 import 'dart:io';
+import 'package:http/http.dart' as http;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -134,6 +137,12 @@ class _AddPropertyScreenState extends State<AddPropertyScreen> {
     setState(() => _isSaving = true);
 
     try {
+      final currentUser = FirebaseAuth.instance.currentUser;
+      if (currentUser == null) {
+        throw Exception("User not logged in");
+      }
+
+      // 1. Upload Images to Firebase Storage (Kept as requested)
       final List<String> imageUrls = [];
       for (final imageFile in _selectedImages) {
         final Uint8List fileBytes = await imageFile.readAsBytes();
@@ -148,11 +157,6 @@ class _AddPropertyScreenState extends State<AddPropertyScreen> {
         imageUrls.add(url);
       }
 
-      final currentUser = FirebaseAuth.instance.currentUser;
-      if (currentUser == null) {
-        throw Exception("User not logged in");
-      }
-
       final keywords = _keywordsController.text
           .split(',')
           .map((e) => e.trim().toLowerCase())
@@ -161,17 +165,15 @@ class _AddPropertyScreenState extends State<AddPropertyScreen> {
           .toList();
 
       final String status = _isForSale ? 'available' : 'rented_out';
-
-      // **THE FIX**: Save coordinates as a string, matching the 'old' way.
       final String gpsCoordinatesString = _gpsController.text.trim();
 
+      // 2. Build Property JSON Payload for Supabase API
       final Map<String, dynamic> propertyData = {
         'title': _titleController.text.trim(),
         'type': _selectedType,
         'description': _descriptionController.text.trim(),
         'images': imageUrls,
         'searchKeywords': keywords,
-        'createdAt': FieldValue.serverTimestamp(),
         'status': status,
         'isArchived': _isArchived,
         'agentId': currentUser.uid,
@@ -180,7 +182,6 @@ class _AddPropertyScreenState extends State<AddPropertyScreen> {
         'isForSale': _isForSale,
         'discountPrice': num.tryParse(_discountPriceController.text) ?? 0,
         'hasDiscount': _hasDiscount,
-        // **THE FIX**: Save location in the nested format.
         'location': {
           'city': _cityController.text.trim(),
           'area': _areaController.text.trim(),
@@ -222,10 +223,25 @@ class _AddPropertyScreenState extends State<AddPropertyScreen> {
         'favoritedBy': [],
       };
 
-      await FirebaseFirestore.instance.collection('property').add(propertyData);
+      // 3. Get Auth Token & Send POST Request to Next.js API
+      final idToken = await currentUser.getIdToken();
+      final response = await http.post(
+        Uri.parse('${ApiService.baseUrl}/properties'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $idToken',
+        },
+        body: jsonEncode(propertyData),
+      );
 
-      _showSnackBar('Property added successfully!', isError: false);
-      if (mounted) Navigator.of(context).pop();
+      final responseBody = jsonDecode(response.body);
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        _showSnackBar('Property added successfully!', isError: false);
+        if (mounted) Navigator.of(context).pop();
+      } else {
+        throw Exception(responseBody['error'] ?? 'Server failed to save property');
+      }
     } catch (e) {
       _showSnackBar('An error occurred: $e');
     } finally {

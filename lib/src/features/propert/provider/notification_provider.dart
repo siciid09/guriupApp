@@ -12,27 +12,48 @@ const String LAST_PROMPT_KEY = 'last_system_prompt_timestamp';
 class NotificationProvider extends ChangeNotifier {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
+
   List<NotificationModel> _notifications = [];
   StreamSubscription? _notificationSubscription;
+  StreamSubscription? _chatSubscription; // <-- NEW: Subscription for chats
   StreamSubscription? _authSubscription;
+
   int _unreadCount = 0;
+  int _unreadChatCount = 0; // <-- NEW: Dedicated chat count
 
   List<NotificationModel> get notifications => _notifications;
   int get unreadCount => _unreadCount;
+  int get unreadChatCount => _unreadChatCount; // <-- NEW: Getter for UI badges
+
+  /// Returns the grand total of all unread items (Notifications + Chats)
+  int get totalUnread => _unreadCount + _unreadChatCount;
 
   NotificationProvider() {
     _authSubscription = _auth.authStateChanges().listen((user) {
       if (user != null) {
+        // ✅ FIX 1: Corrected method name to match your code
         fetchNotifications(user.uid);
+
+        // Start the NEW optimized chat counter stream
+        _listenToChatUnreadCount(user.uid);
       } else {
-        _notificationSubscription?.cancel();
-        _notifications = [];
+        // ✅ MEMORY LEAK FIX: Explicitly cancel streams on logout
+        _cancelSubscriptions();
+        _notifications.clear();
         _unreadCount = 0;
+        _unreadChatCount = 0;
         notifyListeners();
       }
     });
   }
 
+  /// Cancels all active Firestore streams
+  void _cancelSubscriptions() {
+    _notificationSubscription?.cancel();
+    _chatSubscription?.cancel();
+  }
+
+  /// Fetches standard notifications (New listings, Bookings, etc.)
   void fetchNotifications(String userId) {
     _notificationSubscription?.cancel();
     _notificationSubscription = _firestore
@@ -53,6 +74,18 @@ class NotificationProvider extends ChangeNotifier {
     });
   }
 
+  // ✅ DESYNC FIX: Listen to the user's document for total unread chats
+  void _listenToChatUnreadCount(String userId) {
+    _chatSubscription?.cancel();
+    _chatSubscription =
+        _firestore.collection('users').doc(userId).snapshots().listen((doc) {
+      if (doc.exists) {
+        _unreadChatCount = doc.data()?['totalUnreadChats'] ?? 0;
+        notifyListeners();
+      }
+    });
+  }
+
   Future<void> _conditionallyAddSystemMessage() async {
     final prefs = await SharedPreferences.getInstance();
     final lastPromptTimestamp = prefs.getInt(LAST_PROMPT_KEY) ?? 0;
@@ -67,33 +100,25 @@ class NotificationProvider extends ChangeNotifier {
     }
   }
 
-  //############################################################################
-  //--- NEW METHOD ADDED HERE ---
-  //############################################################################
   /// Marks a single notification as read given its ID.
   Future<void> markAsRead(String notificationId) async {
-    // First, handle the special case for the local system message
     if (notificationId == 'system_message_id') {
       await _handleSystemMessageRead();
       return;
     }
 
-    // For regular Firestore notifications
     final userId = _auth.currentUser?.uid;
-    if (userId == null) return; // Not logged in
+    if (userId == null) return;
 
     try {
-      // Find the specific notification document and update its isRead status
       await _firestore
           .collection('notifications')
           .doc(notificationId)
           .update({'isRead': true});
-      // The stream listening in fetchNotifications will automatically update the UI.
     } catch (e) {
       debugPrint("Error marking notification as read: $e");
     }
   }
-  //############################################################################
 
   Future<void> markAllAsRead() async {
     final userId = _auth.currentUser?.uid;
@@ -155,9 +180,10 @@ class NotificationProvider extends ChangeNotifier {
     _unreadCount = systemMessageCount + firestoreUnreadCount;
   }
 
+  // ✅ FIX 2: Only ONE dispose method in the entire class
   @override
   void dispose() {
-    _notificationSubscription?.cancel();
+    _cancelSubscriptions();
     _authSubscription?.cancel();
     super.dispose();
   }

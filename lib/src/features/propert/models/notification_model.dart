@@ -1,3 +1,5 @@
+// lib/src/features/propert/models/notification_model.dart
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
@@ -7,7 +9,11 @@ enum NotificationType {
   bookingConfirmation,
   bookingApproved,
   systemMessage,
-  chatMessage, // <-- 1. ADDED NEW TYPE
+  chatMessage,
+  analytics, // <-- NEW: For view tracking and search stats
+  marketing, // <-- NEW: For PRO upgrade reminders
+  summary, // <-- NEW: For weekly performance reports
+  suggestion, // <-- NEW: For personalized house matches
   unknown,
 }
 
@@ -17,18 +23,17 @@ class NotificationModel {
   final String body;
   final NotificationType type;
   final Timestamp createdAt;
-  bool isRead; // Made mutable to allow marking as read
+  bool isRead;
 
   // Linking fields
   final String? propertyId;
   final String? hotelId;
   final String? bookingId;
 
-  // --- 2. ADDED NEW FIELDS FOR CHAT NOTIFICATIONS ---
+  // Chat-specific fields
   final String? chatId;
   final String? senderId;
   final String? senderName;
-  // --- END ---
 
   NotificationModel({
     required this.id,
@@ -40,11 +45,9 @@ class NotificationModel {
     this.propertyId,
     this.hotelId,
     this.bookingId,
-    // --- 3. ADDED NEW FIELDS TO CONSTRUCTOR ---
     this.chatId,
     this.senderId,
     this.senderName,
-    // --- END ---
   });
 
   factory NotificationModel.fromFirestore(DocumentSnapshot doc) {
@@ -59,11 +62,9 @@ class NotificationModel {
       propertyId: data['propertyId'],
       hotelId: data['hotelId'],
       bookingId: data['bookingId'],
-      // --- 4. ADDED NEW FIELDS TO FACTORY ---
       chatId: data['chatId'],
       senderId: data['senderId'],
       senderName: data['senderName'],
-      // --- END ---
     );
   }
 
@@ -79,10 +80,16 @@ class NotificationModel {
         return NotificationType.bookingApproved;
       case 'system_message':
         return NotificationType.systemMessage;
-      // --- 5. ADDED NEW CASE FOR CHAT TYPE ---
       case 'chat_message':
         return NotificationType.chatMessage;
-      // --- END ---
+      case 'analytics_alert': // Matches Cloud Function keys
+        return NotificationType.analytics;
+      case 'marketing_upgrade': // Matches Cloud Function keys
+        return NotificationType.marketing;
+      case 'weekly_summary':
+        return NotificationType.summary;
+      case 'property_suggestion':
+        return NotificationType.suggestion;
       default:
         return NotificationType.unknown;
     }
@@ -110,10 +117,16 @@ class NotificationModel {
         return Icons.book_online_rounded;
       case NotificationType.bookingApproved:
         return Icons.check_circle_rounded;
-      // --- 6. ADDED ICON FOR CHAT ---
       case NotificationType.chatMessage:
         return Icons.chat_bubble_rounded;
-      // --- END ---
+      case NotificationType.analytics:
+        return Icons.insights_rounded;
+      case NotificationType.marketing:
+        return Icons.rocket_launch_rounded;
+      case NotificationType.summary:
+        return Icons.assessment_outlined;
+      case NotificationType.suggestion:
+        return Icons.auto_awesome_rounded;
       case NotificationType.systemMessage:
         return Icons.support_agent_rounded;
       default:
@@ -131,10 +144,16 @@ class NotificationModel {
         return Colors.orange;
       case NotificationType.bookingApproved:
         return Colors.purple;
-      // --- 7. ADDED COLOR FOR CHAT ---
       case NotificationType.chatMessage:
         return Colors.cyan;
-      // --- END ---
+      case NotificationType.analytics:
+        return Colors.indigo;
+      case NotificationType.marketing:
+        return Colors.deepOrange;
+      case NotificationType.summary:
+        return Colors.teal;
+      case NotificationType.suggestion:
+        return Colors.pinkAccent;
       case NotificationType.systemMessage:
         return Colors.redAccent;
       default:

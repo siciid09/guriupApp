@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/hotels/listing_card.dart';
 import 'package:guriup/src/features/propert/models/filter_model.dart';
 import 'package:provider/provider.dart';
@@ -12,7 +13,12 @@ import 'package:guriup/src/features/propert/models/property_model.dart';
 import 'package:guriup/src/features/widgets/filter_sheet.dart';
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  final String initialMode; // <-- Add this variable
+
+  const SearchScreen({
+    super.key, 
+    this.initialMode = 'default', // <-- Add it to the constructor
+  });
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -100,77 +106,20 @@ class _SearchScreenState extends State<SearchScreen>
     _syncFiltersAndFetchData();
   }
 
-  // Helper method to build the base query for 'rent'
-  Query _buildRentQuery(FilterModel filters, String keyword) {
-    // FIX: Corrected Firestore query syntax
-    Query query = FirebaseFirestore.instance
-        .collection('property')
-        .where('isForSale', isEqualTo: false)
-        .where('status', isNotEqualTo: 'sold') // <-- CORRECTED SYNTAX
-        .orderBy('createdAt', descending: true);
-
-    // Apply filters
-    if (filters.propertyTypes.isNotEmpty) {
-      query = query.where('type', whereIn: filters.propertyTypes);
-    }
-    if (filters.minPrice != null) {
-      query = query.where('price', isGreaterThanOrEqualTo: filters.minPrice);
-    }
-    if (filters.maxPrice != null) {
-      query = query.where('price', isLessThanOrEqualTo: filters.maxPrice);
-    }
-    if (filters.minBedrooms != null) {
-      query = query.where('features.bedrooms',
-          isGreaterThanOrEqualTo: filters.minBedrooms);
-    }
-    // Apply keyword search (case-insensitive)
-    if (keyword.isNotEmpty) {
-      // This is a simple query. For robust search, searchKeywords array is better.
-      query =
-          query.where('searchKeywords', arrayContains: keyword.toLowerCase());
-    }
-    return query;
-  }
-
-  // Helper method to build the base query for 'sale'
-  Query _buildSaleQuery(FilterModel filters, String keyword) {
-    // FIX: Corrected Firestore query syntax
-    Query query = FirebaseFirestore.instance
-        .collection('property')
-        .where('isForSale', isEqualTo: true)
-        .where('status', isNotEqualTo: 'sold') // <-- CORRECTED SYNTAX
-        .orderBy('createdAt', descending: true);
-
-    // Apply filters
-    if (filters.propertyTypes.isNotEmpty) {
-      query = query.where('type', whereIn: filters.propertyTypes);
-    }
-    if (filters.minPrice != null) {
-      query = query.where('price', isGreaterThanOrEqualTo: filters.minPrice);
-    }
-    if (filters.maxPrice != null) {
-      query = query.where('price', isLessThanOrEqualTo: filters.maxPrice);
-    }
-    if (filters.minBedrooms != null) {
-      query = query.where('features.bedrooms',
-          isGreaterThanOrEqualTo: filters.minBedrooms);
-    }
-    // Apply keyword search (case-insensitive)
-    if (keyword.isNotEmpty) {
-      query =
-          query.where('searchKeywords', arrayContains: keyword.toLowerCase());
-    }
-    return query;
-  }
-
   // Fetch data for the 'rent' tab
   Future<void> _fetchRentData(FilterModel filters, String keyword) async {
     setState(() => _isRentLoading = true);
     try {
-      final query = _buildRentQuery(filters, keyword);
-      final snapshot = await query.get();
-      final properties =
-          snapshot.docs.map((doc) => Property.fromFirestore(doc)).toList();
+      // ✅ Fetch directly from Supabase via ApiService
+      final properties = await ApiService.searchProperties(
+        saleType: 'rent',
+        keyword: keyword,
+        propertyTypes: filters.propertyTypes,
+        minPrice: filters.minPrice,
+        maxPrice: filters.maxPrice,
+        minBedrooms: filters.minBedrooms,
+      );
+
       if (mounted) {
         setState(() {
           _rentProperties = properties;
@@ -178,7 +127,7 @@ class _SearchScreenState extends State<SearchScreen>
         });
       }
     } catch (e) {
-      print("Error fetching rent data: $e");
+      debugPrint("Error fetching rent data: $e");
       if (mounted) setState(() => _isRentLoading = false);
     }
   }
@@ -187,10 +136,16 @@ class _SearchScreenState extends State<SearchScreen>
   Future<void> _fetchSaleData(FilterModel filters, String keyword) async {
     setState(() => _isSaleLoading = true);
     try {
-      final query = _buildSaleQuery(filters, keyword);
-      final snapshot = await query.get();
-      final properties =
-          snapshot.docs.map((doc) => Property.fromFirestore(doc)).toList();
+      // ✅ Fetch directly from Supabase via ApiService
+      final properties = await ApiService.searchProperties(
+        saleType: 'sale', // API interprets this as 'buy'
+        keyword: keyword,
+        propertyTypes: filters.propertyTypes,
+        minPrice: filters.minPrice,
+        maxPrice: filters.maxPrice,
+        minBedrooms: filters.minBedrooms,
+      );
+
       if (mounted) {
         setState(() {
           _saleProperties = properties;
@@ -198,7 +153,7 @@ class _SearchScreenState extends State<SearchScreen>
         });
       }
     } catch (e) {
-      print("Error fetching sale data: $e");
+      debugPrint("Error fetching sale data: $e");
       if (mounted) setState(() => _isSaleLoading = false);
     }
   }

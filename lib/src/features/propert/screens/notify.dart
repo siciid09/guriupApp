@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/chat/chat_screen.dart'; // Import chat screen
 import 'package:guriup/src/features/hotels/screens/mybookings.dart';
 import 'package:guriup/src/features/propert/models/notification_model.dart';
@@ -99,19 +100,20 @@ class NotificationsScreen extends StatelessWidget {
           icon: const Icon(Icons.arrow_back_rounded, size: 30),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text('Notifications'),
+        title: Text(context.tr('notifications') ?? 'Notifications'),
         centerTitle: true,
         actions: [
           IconButton(
             icon: const Icon(Icons.done_all_rounded),
-            tooltip: 'Mark all as read',
+            tooltip: context.tr('mark_all_read') ?? 'Mark all as read',
             onPressed: () {
               provider.markAllAsRead();
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('All notifications marked as read.'),
+                SnackBar(
+                  content: Text(context.tr('all_read_success') ??
+                      'All notifications marked as read.'),
                   backgroundColor: Colors.green,
-                  duration: Duration(seconds: 2),
+                  duration: const Duration(seconds: 2),
                 ),
               );
             },
@@ -122,15 +124,16 @@ class NotificationsScreen extends StatelessWidget {
         builder: (context, notificationProvider, child) {
           final currentUser = context.watch<User?>();
           if (currentUser == null) {
-            return _buildEmptyState(theme,
-                title: "Please Log In",
-                message: "Log in to see your notifications.");
+            return _buildEmptyState(context, theme,
+                title: context.tr('please_log_in') ?? "Please Log In",
+                message: context.tr('login_see_notifications') ??
+                    "Log in to see your notifications.");
           }
 
           final notifications = notificationProvider.notifications;
 
           if (notifications.isEmpty) {
-            return _buildEmptyState(theme);
+            return _buildEmptyState(context, theme);
           }
 
           return ListView.separated(
@@ -245,7 +248,8 @@ class NotificationsScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildEmptyState(ThemeData theme, {String? title, String? message}) {
+  Widget _buildEmptyState(BuildContext context, ThemeData theme,
+      {String? title, String? message}) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 40.0),
@@ -258,11 +262,16 @@ class NotificationsScreen extends StatelessWidget {
               color: theme.textTheme.bodyMedium?.color?.withOpacity(0.5),
             ),
             const SizedBox(height: 24),
-            Text(title ?? 'No Notifications Yet',
+            Text(
+                title ??
+                    context.tr('no_notifications') ??
+                    'No Notifications Yet',
                 style: theme.textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
-              message ?? 'Important updates and new listings will appear here.',
+              message ??
+                  context.tr('notification_empty_sub') ??
+                  'Important updates and new listings will appear here.',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium,
             ),
@@ -318,7 +327,9 @@ class _NotificationCard extends StatelessWidget {
                   Text(notification.body, style: theme.textTheme.bodyMedium),
                   const SizedBox(height: 8),
                   Text(
-                    timeago.format(notification.createdAt.toDate()),
+                    notification.createdAt != null
+                        ? timeago.format(notification.createdAt.toDate())
+                        : 'Just now',
                     style: theme.textTheme.bodySmall?.copyWith(
                         color:
                             theme.textTheme.bodySmall?.color?.withOpacity(0.6)),

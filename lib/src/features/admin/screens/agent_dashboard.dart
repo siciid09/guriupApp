@@ -1,22 +1,30 @@
 import 'dart:io';
-
+import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:guriup/src/common/widgets/map_picker_screen.dart';
-import 'package:guriup/src/features/chat/chat_screen.dart';
-import 'package:guriup/src/features/propert/models/property_model.dart';
+import 'package:guriup/src/features/admin/screens/agent_analytics.dart';
+import 'package:guriup/src/features/admin/screens/newdash/edit_agent_profile_screen.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
+import 'package:guriup/src/features/admin/screens/tenantman.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:intl/intl.dart';
+import 'package:image_cropper/image_cropper.dart';
+import 'package:google_fonts/google_fonts.dart';
 
-//##############################################################################
-//--- SECTION 1: MAIN AGENT DASHBOARD SCREEN ---
-//##############################################################################
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:fl_chart/fl_chart.dart';
+
+// --- PROJECT IMPORTS ---
+import 'package:guriup/src/core/language_provider.dart'; // ✅ ADDED TRANSLATION PROVIDER
+import 'package:guriup/src/features/admin/screens/agent_property_management.dart';
+import 'package:guriup/src/features/chat/chat_screen.dart';
+//import 'package:guriup/src/features/subscription/subscription_screen.dart';
 
 class AgentDashboardScreen extends StatefulWidget {
   const AgentDashboardScreen({super.key});
@@ -29,2959 +37,1359 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen> {
   int _selectedIndex = 0;
   final User? currentUser = FirebaseAuth.instance.currentUser;
 
-  late final List<Widget> _pages;
+  // --- AGENT STATE & DYNAMIC DATA ---
+  bool _isLoading = true;
+  Map<String, dynamic>? _agentData;
+  String _logFilter = 'Newest';
+
+  // Real-time Aggregates (100% Dynamic Stats)
+  int _activeListings = 0;
+  int _totalViews = 0;
+  int _totalLeads = 0;
+  int _totalRequests = 0;
+  List<FlSpot> _dynamicChartSpots = [];
+  Map<String, int> _citySummary = {};
+
+  // Profile Controllers
+  final _nameCtrl = TextEditingController();
+  final _bioCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _whatsappCtrl = TextEditingController();
+  final _addressCtrl = TextEditingController();
+  final _cityCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    final agentId = currentUser?.uid ?? '';
-    _pages = [
-      _OverviewTab(agentId: agentId),
-      _PropertiesTab(agentId: agentId),
-      _ChatsTab(agentId: agentId),
-      _ProfileTab(agentId: agentId),
-    ];
-  }
-
-  void _onItemTapped(int index) {
-    setState(() {
-      _selectedIndex = index;
-    });
+    _fetchCompleteAgentData();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  void dispose() {
+    _nameCtrl.dispose();
+    _bioCtrl.dispose();
+    _phoneCtrl.dispose();
+    _whatsappCtrl.dispose();
+    _addressCtrl.dispose();
+    _cityCtrl.dispose();
+    super.dispose();
+  }
 
-    if (currentUser == null) {
+  // ===========================================================================
+  // DATA CORE: 100% DYNAMIC FETCHING
+  // ===========================================================================
+  Map<String, int> _statusCount = {
+    'sold': 0,
+    'rented': 0,
+    'active': 0,
+    'draft': 0
+  };
+  Map<String, int> _typeCount = {};
+  List<Map<String, dynamic>> _topAssets = [];
+
+  Future<void> _fetchCompleteAgentData() async {
+    if (currentUser == null) return;
+    try {
+      // 1. FETCH FROM SUPABASE API (Agent + Analytics + Properties)
+      final agentData = await ApiService.getAgent(currentUser!.uid);
+      final analyticsData = await ApiService.getAgentAnalytics(currentUser!.uid);
+      final properties = await ApiService.getProperties(agentId: currentUser!.uid, limit: 100);
+
+      Map<String, dynamic> mergedData = agentData ?? {};
+
+      // 2. KEEP CHATS ON FIREBASE AS REQUESTED
+      final chatCountSnap = await FirebaseFirestore.instance
+          .collection('chats')
+          .where('participants', arrayContains: currentUser!.uid)
+          .count()
+          .get();
+          
+      // 3. MAP API ANALYTICS
+      int realViews = analyticsData?['totalViews'] ?? 0;
+      int realTours = analyticsData?['tourRequests'] ?? 0;
+      
+      List<FlSpot> spots = [];
+      if (analyticsData != null && analyticsData['viewsTimeline'] != null) {
+        List timeline = analyticsData['viewsTimeline'];
+        for (int i = 0; i < timeline.length; i++) {
+          spots.add(FlSpot(i.toDouble(), (timeline[i]['views'] as num).toDouble()));
+        }
+      } else {
+        spots.add(const FlSpot(0, 0));
+      }
+
+      Map<String, int> statuses = {'sold': 0, 'rented': 0, 'active': 0, 'draft': 0};
+      for (var prop in properties) {
+        String s = prop.status.toLowerCase();
+        if (s == 'available' || s == 'published') s = 'active';
+        if (s == 'rented_out') s = 'rented';
+        if (statuses.containsKey(s)) statuses[s] = statuses[s]! + 1;
+      }
+
+      List<Map<String, dynamic>> topAssetsList = [];
+      if (analyticsData != null && analyticsData['topProperties'] != null) {
+        List topProps = analyticsData['topProperties'];
+        for (var tp in topProps) {
+          topAssetsList.add({
+            'name': tp['title'] ?? 'Listing',
+            'views': tp['views'] ?? 0,
+            'image': (tp['images'] != null && tp['images'].isNotEmpty) ? tp['images'][0] : null,
+          });
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _agentData = mergedData;
+          _activeListings = properties.length;
+          _totalViews = realViews;
+          _totalLeads = chatCountSnap.count ?? 0; // Powered by Firebase
+          _totalRequests = realTours;
+          _dynamicChartSpots = spots;
+          _statusCount = statuses;
+          _topAssets = topAssetsList.take(3).toList();
+
+          _nameCtrl.text = _agentData?['name'] ?? _nameCtrl.text;
+          _bioCtrl.text = _agentData?['bio'] ?? _bioCtrl.text;
+          _phoneCtrl.text = _agentData?['phone'] ?? _phoneCtrl.text;
+          _whatsappCtrl.text = _agentData?['whatsapp'] ?? _whatsappCtrl.text;
+          _addressCtrl.text = _agentData?['address'] ?? _addressCtrl.text;
+          _cityCtrl.text = _agentData?['city'] ?? _cityCtrl.text;
+
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  // ✅ DYNAMIC GETTERS: Safe to use anywhere in the class without throwing errors
+  bool get _isPro => context.read<SubscriptionProvider>().isPro;
+  String get _userPlan => context.read<SubscriptionProvider>().currentTier.name;
+
+  @override
+  Widget build(BuildContext context) {
+    // ✅ REAL-TIME UI SYNC: Forces the dashboard to rebuild the millisecond a plan changes
+    context.watch<SubscriptionProvider>();
+
+    if (_isLoading) {
       return const Scaffold(
-        body: Center(child: Text("Fadlan gal akoonkaaga si aad u sii wadato.")),
-      );
+          body: Center(
+              child: CircularProgressIndicator(color: Color(0xFF2563EB))));
     }
 
-    // --- FIX: Removed Analytics tab ---
-    final pageTitles = ['Guudmar', 'Guryahayga', 'Wadahadal', 'Akoon'];
+    final List<Widget> pages = [
+      _buildOverviewTab(), // Index 0
+      const AgentPropertyManagementScreen(), // Index 1
+      _buildLogsTab(), // Index 2
+      _buildInboxTab(), // Index 3
+      const AgentAnalyticsScreen(), // Index 4
+      const TenantManagementScreen(), // Index 5
+    ];
 
     return Scaffold(
-      backgroundColor: theme.colorScheme.background,
-      appBar: AppBar(
-        title: Text(
-          pageTitles[_selectedIndex],
-          style: GoogleFonts.poppins(
-            fontWeight: FontWeight.bold,
-            color: theme.colorScheme.onPrimary,
+      backgroundColor: const Color(0xFFF8F9FA),
+      body: IndexedStack(index: _selectedIndex, children: pages),
+      bottomNavigationBar: _buildModernNav(),
+    );
+  }
+
+  Widget _buildModernNav() {
+    return BottomNavigationBar(
+      currentIndex: _selectedIndex,
+      onTap: (i) => setState(() => _selectedIndex = i),
+      type: BottomNavigationBarType.fixed,
+      selectedItemColor: const Color(0xFF2563EB),
+      unselectedItemColor: const Color(0xFF94A3B8),
+      items: [
+        // ✅ REMOVED CONST FOR TRANSLATIONS
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.grid_view_rounded),
+            label: context.tr('dash') ?? "Dash"),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.home_work_rounded),
+            label: context.tr('assets') ?? "Assets"),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.event_note_rounded),
+            label: context.tr('logs') ?? "Logs"),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.forum_rounded),
+            label: context.tr('inbox') ?? "Inbox"),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.analytics_rounded),
+            label: context.tr('stats') ?? "Stats"),
+        BottomNavigationBarItem(
+            icon: const Icon(Icons.people_alt_rounded), label: "Tenants"),
+      ],
+    );
+  }
+
+  // ===========================================================================
+  // 1. OVERVIEW TAB
+  // ===========================================================================
+  Widget _buildOverviewTab() {
+    final String agentName = _agentData?['name'] ?? "Agent";
+    return CustomScrollView(
+      slivers: [
+        _buildSliverDashboardHeader(agentName),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSectionLabel(
+                    context.tr('command_center') ?? "COMMAND CENTER"),
+                const SizedBox(height: 16),
+                Row(children: [
+                  _buildQuickStat(
+                      context.tr('total_views') ?? "Total Views",
+                      "$_totalViews",
+                      Icons.visibility_rounded,
+                      const Color(0xFF3B82F6)),
+                  const SizedBox(width: 12),
+                  _buildQuickStat(
+                      context.tr('leads') ?? "Leads",
+                      "$_totalLeads",
+                      Icons.bolt_rounded,
+                      const Color(0xFFF59E0B)),
+                ]),
+                const SizedBox(height: 12),
+                Row(children: [
+                  _buildQuickStat(
+                      context.tr('active_assets') ?? "Active Assets",
+                      "$_activeListings",
+                      Icons.home_work_rounded,
+                      const Color(0xFF10B981)),
+                  const SizedBox(width: 12),
+                  _buildQuickStat(
+                      context.tr('tour_requests') ?? "Tour Requests",
+                      "$_totalRequests",
+                      Icons.calendar_month_rounded,
+                      const Color(0xFF6366F1)),
+                ]),
+                const SizedBox(height: 24),
+                !_isPro ? _buildBoostCard() : _buildActivePlanCard(),
+                const SizedBox(height: 32),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _buildSectionLabel(
+                        context.tr('recent_activity') ?? "RECENT ACTIVITY"),
+                    TextButton(
+                      onPressed: () => setState(() => _selectedIndex = 2),
+                      child: Text(context.tr('view_all') ?? "View All",
+                          style: GoogleFonts.plusJakartaSans(
+                              color: const Color(0xFF2563EB),
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                _buildMiniLogList(),
+              ],
+            ),
+          ),
+        )
+      ],
+    );
+  }
+
+  Widget _buildSliverDashboardHeader(String name) {
+    return SliverAppBar(
+      expandedHeight: 120,
+      pinned: true,
+      elevation: 0,
+      backgroundColor: Colors.white,
+      actions: [
+        // ✅ ADDED: Super Modern Edit Profile Card Button
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.only(right: 20),
+            child: GestureDetector(
+              onTap: () {
+                if (_agentData != null) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          EditAgentProfileScreen(agentData: _agentData!),
+                    ),
+                  ).then((_) =>
+                      _fetchCompleteAgentData()); // Instantly refresh data when returning
+                }
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                        color: Colors.black.withOpacity(0.04),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4))
+                  ],
+                  border:
+                      Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(10)),
+                      child: const Icon(Icons.edit_rounded,
+                          color: Color(0xFF2563EB), size: 14),
+                    ),
+                    const SizedBox(width: 8),
+                    Text("Edit Profile",
+                        style: GoogleFonts.plusJakartaSans(
+                            color: const Color(0xFF1E293B),
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12)),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
-        backgroundColor: theme.primaryColor,
-        elevation: 2,
-        centerTitle: true,
+      ],
+      flexibleSpace: FlexibleSpaceBar(
+        centerTitle: false,
+        titlePadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(context.tr('virtual_office') ?? "VIRTUAL OFFICE",
+                style: GoogleFonts.plusJakartaSans(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFF94A3B8),
+                    letterSpacing: 1.2)),
+            Text(
+                "${context.tr('hello') ?? "Hello"}, ${name.trim().isEmpty ? "Agent" : name.trim().split(' ')[0]}",
+                style: GoogleFonts.plusJakartaSans(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFF1E293B))),
+          ],
+        ),
       ),
-      body: IndexedStack(index: _selectedIndex, children: _pages),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedIndex,
-        onTap: _onItemTapped,
-        type: BottomNavigationBarType.fixed,
-        backgroundColor: theme.cardColor,
-        selectedItemColor: theme.primaryColor,
-        unselectedItemColor: Colors.grey.shade500,
-        selectedLabelStyle: GoogleFonts.poppins(fontWeight: FontWeight.w600),
-        unselectedLabelStyle: GoogleFonts.poppins(),
-        // --- FIX: Removed Analytics tab ---
-        items: const <BottomNavigationBarItem>[
-          BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_outlined),
-            activeIcon: Icon(Icons.dashboard),
-            label: 'Guudmar',
+    );
+  }
+
+  // ===========================================================================
+  // 2. INBOX TAB (DUPLICATE FIX)
+  // ===========================================================================
+  Widget _buildInboxTab() {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: false,
+        title: Text(context.tr('inquiries') ?? "Inquiries",
+            style: GoogleFonts.plusJakartaSans(
+                fontWeight: FontWeight.w800, color: const Color(0xFF1E293B))),
+      ),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: FirebaseFirestore.instance
+            .collection('chats')
+            .where('participants', arrayContains: currentUser?.uid)
+            .orderBy('lastMessageTime', descending: true)
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData)
+            return const Center(child: CircularProgressIndicator());
+          final chats = snapshot.data?.docs ?? [];
+          if (chats.isEmpty)
+            return _buildEmptyState(
+                context.tr('no_active_chats') ?? "No active chats",
+                context.tr('direct_messages_here') ??
+                    "Direct messages will appear here.");
+
+          return ListView.builder(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: chats.length,
+            itemBuilder: (context, i) {
+              final chat = chats[i].data() as Map<String, dynamic>;
+              final docId = chats[i].id; // ✅ Grab the REAL Chat ID
+              final participants = chat['participants'] as List? ?? [];
+              final recipientId = participants
+                  .firstWhere((id) => id != currentUser?.uid, orElse: () => "");
+
+              // ✅ DYNAMIC NAME FIX: Look inside the userNames map first
+              final userNames = chat['userNames'] as Map<String, dynamic>?;
+              final realName =
+                  (userNames != null && userNames[recipientId] != null)
+                      ? userNames[recipientId]
+                      : (chat['otherUserName'] ?? chat['guestName'] ?? "Guest");
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFF1F5F9)),
+                    boxShadow: [
+                      BoxShadow(
+                          color: Colors.black.withOpacity(0.02),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4))
+                    ]),
+                child: ListTile(
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  leading: CircleAvatar(
+                      radius: 24,
+                      backgroundColor: const Color(0xFFDBEAFE),
+                      child:
+                          const Icon(Icons.person, color: Color(0xFF2563EB))),
+                  title: Text(realName,
+                      style: GoogleFonts.plusJakartaSans(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          color: const Color(0xFF1E293B))),
+                  subtitle: Text(chat['lastMessage'] ?? "Shared an inquiry",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                  trailing: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: const BoxDecoration(
+                          color: Color(0xFFF8FAFC), shape: BoxShape.circle),
+                      child: const Icon(Icons.chevron_right,
+                          size: 16, color: Color(0xFF94A3B8))),
+                  onTap: () => _navigateToChat(recipientId, realName,
+                      existingChatId: docId), // ✅ Pass the REAL Chat ID
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // 3. FULL ANALYTICS TAB (5 SECTIONS - DYNAMIC)
+  // ===========================================================================
+  // NOTE: In your new code, Analytics is an external file, so this is unused,
+  // but kept for safety.
+  Widget _buildFullAnalyticsTab() {
+    double conversion =
+        _totalViews > 0 ? (_totalLeads / _totalViews) * 100 : 0.0;
+
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        title: Text("Intelligence Hub",
+            style: GoogleFonts.plusJakartaSans(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: Colors.black)),
+        elevation: 0,
+        backgroundColor: Colors.white,
+      ),
+      body: const Center(child: Text("Moved to AgentAnalyticsScreen")),
+    );
+  }
+
+  // --- SUB-BUILDERS (CLEAN & MODERN) ---
+
+  Widget _buildProGatedContainer(
+      {required Widget child, required double height}) {
+    if (_isPro)
+      return SizedBox(height: height, width: double.infinity, child: child);
+    return Stack(
+      children: [
+        SizedBox(height: height, width: double.infinity, child: child),
+        Positioned.fill(
+            child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+            child: Container(
+                color: Colors.white.withOpacity(0.3),
+                child: Center(
+                    child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                      const Icon(Icons.lock, color: Colors.blue, size: 28),
+                      Text(context.tr('pro_metrics') ?? "PRO METRICS",
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 12,
+                              color: Colors.blue)),
+                    ]))),
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.holiday_village_outlined),
-            activeIcon: Icon(Icons.holiday_village),
-            label: 'Guryaha',
+        )),
+      ],
+    );
+  }
+
+  Widget _buildModernStatCard(String t, String v, IconData i, Color c) =>
+      Expanded(
+          child: Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: const Color(0xFFF1F5F9)),
+            boxShadow: [
+              BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10)
+            ]),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(i, color: c, size: 28),
+          const SizedBox(height: 16),
+          Text(v,
+              style:
+                  const TextStyle(fontSize: 28, fontWeight: FontWeight.w900)),
+          Text(t,
+              style: const TextStyle(
+                  fontSize: 14,
+                  color: Colors.grey,
+                  fontWeight: FontWeight.bold)),
+        ]),
+      ));
+
+  Widget _buildStatusMiniCard(String l, String v, IconData i, Color c) =>
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+            color: c.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(20)),
+        child: Row(children: [
+          Icon(i, color: c, size: 22),
+          const SizedBox(width: 12),
+          Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(v,
+                    style: const TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.w900)),
+                Text(l,
+                    style: const TextStyle(
+                        fontSize: 13,
+                        color: Colors.black54,
+                        fontWeight: FontWeight.bold)),
+              ])
+        ]),
+      );
+
+  Widget _buildTypeCard(String type, String count) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        decoration: BoxDecoration(
+            color: const Color(0xFFF8F9FA),
+            borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          const Icon(Icons.folder_open, color: Colors.blue, size: 20),
+          const SizedBox(width: 16),
+          Text(type,
+              style:
+                  const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+          const Spacer(),
+          Text(count,
+              style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.blue)),
+        ]),
+      );
+
+  Widget _buildTopPropertyRow(String name, String views, String? img) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Row(children: [
+          ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: img != null
+                  ? CachedNetworkImage(
+                      imageUrl: img, width: 55, height: 55, fit: BoxFit.cover)
+                  : Container(width: 55, height: 55, color: Colors.grey[200])),
+          const SizedBox(width: 16),
+          Expanded(
+              child: Text(name,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.bold, fontSize: 15),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis)),
+          Text(views,
+              style: const TextStyle(
+                  color: Colors.orange,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13)),
+        ]),
+      );
+
+  Widget _buildFunnelStep(String l, String p, Color c) => Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text(l,
+                style:
+                    const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+            Text(p,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w900, color: Colors.blue))
+          ]),
+          const SizedBox(height: 8),
+          ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: LinearProgressIndicator(
+                  value: double.tryParse(p.replaceAll('%', ''))! / 100,
+                  color: c,
+                  minHeight: 12,
+                  backgroundColor: const Color(0xFFF1F5F9))),
+        ]),
+      );
+
+  Widget _buildEfficiencyStat(String l, String v) => Column(children: [
+        Text(v,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+        Text(l,
+            style: const TextStyle(
+                fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+      ]);
+
+  Widget _buildPlanStatusCard() => Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+            border: Border.all(color: Colors.blue.withOpacity(0.3)),
+            borderRadius: BorderRadius.circular(20)),
+        child: Row(children: [
+          const Icon(Icons.stars, color: Colors.blue),
+          const SizedBox(width: 12),
+          Text("Plan: ${_userPlan.toUpperCase()}",
+              style:
+                  const TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
+          const Spacer(),
+          if (!_isPro)
+            TextButton(
+                // ✅ FIX: Activated the dead Upgrade link
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const SubscriptionScreen())),
+                child: Text(context.tr('upgrade') ?? "UPGRADE")),
+        ]),
+      );
+  Widget _buildStatSummaryRow(String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child:
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Text(label, style: const TextStyle(color: Colors.grey, fontSize: 13)),
+          Text(value,
+              style:
+                  const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+        ]),
+      );
+
+  // ===========================================================================
+  // 4. LOGS TAB
+  // ===========================================================================
+  Widget _buildLogsTab() {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8F9FA),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: false,
+        title: Text(context.tr('tour_requests_log') ?? "Tour Requests Log",
+            style: GoogleFonts.plusJakartaSans(
+                fontWeight: FontWeight.w800, color: const Color(0xFF1E293B))),
+        actions: [
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.tune_rounded, color: Color(0xFF64748B)),
+            onSelected: (val) => setState(() => _logFilter = val),
+            itemBuilder: (ctx) => [
+              PopupMenuItem(
+                  value: 'Newest',
+                  child: Text(context.tr('sort_newest') ?? "Sort by Newest")),
+              PopupMenuItem(
+                  value: 'Property',
+                  child: Text(
+                      context.tr('sort_property') ?? "Sort by Property Name")),
+            ],
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.chat_bubble_outline_rounded),
-            activeIcon: Icon(Icons.chat_bubble_rounded),
-            label: 'Wadahadal',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            activeIcon: Icon(Icons.person),
-            label: 'Akoon',
-          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: ApiService.getTourRequests(currentUser?.uid ?? ''),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+                child: Text("Error loading logs: ${snapshot.error}",
+                    style: const TextStyle(color: Colors.red)));
+          }
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          
+          List<Map<String, dynamic>> logs = snapshot.data ?? [];
+          
+          if (_logFilter == 'Newest') {
+             // Sort by date/time locally
+             logs.sort((a, b) => (b['createdAt'] ?? b['timestamp'] ?? '').toString().compareTo((a['createdAt'] ?? a['timestamp'] ?? '').toString()));
+          } else {
+             logs.sort((a, b) => (a['propertyName'] ?? '').toString().compareTo((b['propertyName'] ?? '').toString()));
+          }
+
+          if (logs.isEmpty) {
+            return _buildEmptyState(context.tr('no_requests') ?? "No requests",
+                context.tr('tour_logs_here') ?? "Tour logs will appear here.");
+          }
+
+          return ListView.builder(
+            padding: const EdgeInsets.all(20),
+            itemCount: logs.length,
+            itemBuilder: (ctx, i) {
+              return _buildLogCard(logs[i]);
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // 5. PROFILE EDITOR (IMAGE FIX)
+  // ===========================================================================
+  Widget _buildProfileEditorTab() {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      body: CustomScrollView(
+        slivers: [
+          _buildSliverProfileHeader(),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 45),
+                    _buildModernSectionTitle(
+                        context.tr('business_identity') ?? "Business Identity"),
+                    const SizedBox(height: 16),
+                    _buildEditableField(
+                        context.tr('agency_name') ?? "Agency Name",
+                        _nameCtrl,
+                        Icons.business_rounded),
+                    _buildEditableField(
+                        context.tr('professional_bio') ?? "Professional Bio",
+                        _bioCtrl,
+                        Icons.description_outlined,
+                        isBio: true),
+                    const Divider(height: 40),
+                    _buildModernSectionTitle(
+                        context.tr('contact_details') ?? "Contact Details"),
+                    const SizedBox(height: 16),
+                    _buildEditableField(
+                        context.tr('business_phone') ?? "Business Phone",
+                        _phoneCtrl,
+                        Icons.phone_rounded),
+                    _buildEditableField(
+                        context.tr('whatsapp_number') ?? "WhatsApp Number",
+                        _whatsappCtrl,
+                        Icons.chat_bubble_outline_rounded),
+                    const Divider(height: 40),
+                    _buildModernSectionTitle(
+                        context.tr('office_location') ?? "Office Location"),
+                    const SizedBox(height: 16),
+                    _buildEditableField(
+                        context.tr('full_address') ?? "Full Address",
+                        _addressCtrl,
+                        Icons.map_rounded),
+                    _buildEditableField(
+                        context.tr('primary_city') ?? "Primary City",
+                        _cityCtrl,
+                        Icons.location_city_rounded),
+                    const SizedBox(height: 40),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 56,
+                      child: ElevatedButton(
+                        onPressed: _updateAgentProfile,
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2563EB),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16))),
+                        child: Text(
+                            context.tr('save_profile_changes') ??
+                                "SAVE PROFILE CHANGES",
+                            style: GoogleFonts.plusJakartaSans(
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white)),
+                      ),
+                    ),
+                    const SizedBox(height: 50),
+                  ]),
+            ),
+          )
         ],
       ),
     );
   }
-}
 
-//##############################################################################
-//--- SECTION 2: DASHBOARD TABS ---
-//##############################################################################
+  Widget _buildSliverProfileHeader() {
+    final coverUrl = _agentData?['coverPhoto'];
+    final photoUrl = _agentData?['photoUrl'];
+    return SliverAppBar(
+      expandedHeight: 200,
+      pinned: true,
+      backgroundColor: const Color(0xFF2563EB),
+      elevation: 0,
+      flexibleSpace: FlexibleSpaceBar(
+        background: Stack(fit: StackFit.expand, children: [
+          coverUrl != null
+              ? CachedNetworkImage(imageUrl: coverUrl, fit: BoxFit.cover)
+              : Container(color: Colors.blueGrey),
+          Container(color: Colors.black26),
+          Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: Center(
+                  child: Stack(children: [
+                CircleAvatar(
+                    radius: 54,
+                    backgroundColor: Colors.white,
+                    child: CircleAvatar(
+                        radius: 50,
+                        backgroundColor: const Color(0xFFF1F5F9),
+                        backgroundImage:
+                            photoUrl != null ? NetworkImage(photoUrl) : null,
+                        child: photoUrl == null
+                            ? const Icon(Icons.person, size: 40)
+                            : null)),
+                Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: GestureDetector(
+                        onTap: () => _pickAndCropImage('photoUrl'),
+                        child: const CircleAvatar(
+                            radius: 16,
+                            backgroundColor: Color(0xFF2563EB),
+                            child: Icon(Icons.camera_alt_rounded,
+                                color: Colors.white, size: 16)))),
+              ]))),
+        ]),
+      ),
+      actions: [
+        IconButton(
+            onPressed: () => _pickAndCropImage('coverPhoto'),
+            icon: const CircleAvatar(
+                backgroundColor: Colors.black45,
+                child: Icon(Icons.add_photo_alternate,
+                    color: Colors.white, size: 20))),
+        const SizedBox(width: 8)
+      ],
+    );
+  }
 
-// --- Dashboard Tab 1: Overview ---
-class _OverviewTab extends StatelessWidget {
-  final String agentId;
-  const _OverviewTab({required this.agentId});
+  Future<void> _pickAndCropImage(String fieldKey) async {
+    final picker = ImagePicker();
+    final XFile? pickedFile =
+        await picker.pickImage(source: ImageSource.gallery, imageQuality: 75);
+    if (pickedFile == null) return;
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('property')
-          .where('agentId', isEqualTo: agentId)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(
-            child: CircularProgressIndicator(color: theme.primaryColor),
-          );
+    final croppedFile = await ImageCropper().cropImage(
+      sourcePath: pickedFile.path,
+      aspectRatio: fieldKey == 'coverPhoto'
+          ? const CropAspectRatio(ratioX: 16, ratioY: 9)
+          : const CropAspectRatio(ratioX: 1, ratioY: 1),
+      uiSettings: [
+        AndroidUiSettings(
+            toolbarTitle: 'Crop Media',
+            toolbarColor: const Color(0xFF2563EB),
+            toolbarWidgetColor: Colors.white,
+            lockAspectRatio: true),
+        IOSUiSettings(title: 'Crop Media'),
+      ],
+    );
+
+    if (croppedFile != null && mounted) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      setState(() => _isLoading = true);
+      try {
+        final ref = FirebaseStorage.instance
+            .ref()
+            .child('agent_profiles/${currentUser!.uid}/$fieldKey.jpg');
+        await ref.putFile(File(croppedFile.path));
+        final downloadUrl = await ref.getDownloadURL();
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(currentUser!.uid)
+            .update({fieldKey: downloadUrl});
+        await _fetchCompleteAgentData();
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(
+                  context.tr('media_updated') ?? "Media updated successfully!"),
+              backgroundColor: Colors.green));
+      } catch (e) {
+        debugPrint("Upload Error: $e");
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(context.tr('upload_failed') ??
+                  "Upload failed. Please check your connection and try again."),
+              backgroundColor: Colors.red));
         }
-        if (!snapshot.hasData) {
-          return const Center(child: Text("Xogta guryaha lama helin."));
-        }
+      } finally {
+        if (mounted) setState(() => _isLoading = false);
+      }
+    }
+  }
 
-        final properties = snapshot.data!.docs
-            .map((doc) => Property.fromFirestore(doc))
-            .toList();
-        final totalProperties = properties.length;
-        final activeListings = properties
-            .where((p) => p.status == 'available')
-            .length;
-        final rentedProperties = properties
-            .where((p) => p.status == 'rented_out')
-            .length;
-        final propertyTypes = properties.map((p) => p.type).toSet().length;
+  // ===========================================================================
+  // HELPERS & CORE LOGIC
+  // ===========================================================================
 
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
+  void _navigateToChat(String? uid, String? name, {String? existingChatId}) {
+    if (uid == null) return;
+
+    // ✅ FIX: Use the REAL chat ID from the database if provided, stopping the Security Rules block.
+    String finalChatId = existingChatId ?? "";
+
+    if (finalChatId.isEmpty) {
+      List<String> participants = [currentUser!.uid, uid];
+      participants.sort();
+      finalChatId = participants.join('_');
+    }
+
+    Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => ChatScreen(
+                chatId: finalChatId,
+                recipientId: uid,
+                recipientName: name ?? "Guest")));
+  }
+
+  Future<void> _updateAgentProfile() async {
+    if (currentUser == null) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(currentUser!.uid)
+          .update({
+        'name': _nameCtrl.text.trim(),
+        'bio': _bioCtrl.text.trim(),
+        'phone': _phoneCtrl.text.trim(),
+        'whatsapp': _whatsappCtrl.text.trim(),
+        'address': _addressCtrl.text.trim(),
+        'city': _cityCtrl.text.trim(),
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              context.tr('profile_updated') ?? "Profile updated successfully!"),
+          backgroundColor: Colors.green));
+    } catch (e) {
+      debugPrint("Update error: $e");
+    }
+  }
+
+  Widget _buildLogCard(Map<String, dynamic> log) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+          color: Colors.white, borderRadius: BorderRadius.circular(24)),
+      child: ListTile(
+        onTap: () => _showLogDetailPopup(log),
+        leading: const CircleAvatar(
+            backgroundColor: Color(0xFFF1F5F9),
+            child: Icon(Icons.event_available, color: Color(0xFF2563EB))),
+        title: Text(log['propertyName'] ?? "Property Inquiry",
+            style: GoogleFonts.plusJakartaSans(
+                fontWeight: FontWeight.w800, fontSize: 14)),
+        subtitle: Text("Guest: ${log['userName'] ?? 'Unknown'}",
+            style: const TextStyle(fontSize: 12)),
+        trailing: Text(log['date'] ?? "",
+            style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF2563EB))),
+      ),
+    );
+  }
+
+  void _showLogDetailPopup(Map<String, dynamic> log) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+        child: SafeArea(
+          // ✅ FIX: Prevents buttons from hiding under the device's bottom nav bar
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+                mainAxisSize: MainAxisSize
+                    .min, // ✅ FIX: Hugs content dynamically based on screen size
+                children: [
+                  // Modern drag handle
+                  Container(
+                      width: 40,
+                      height: 5,
+                      decoration: BoxDecoration(
+                          color: Colors.grey[300],
+                          borderRadius: BorderRadius.circular(10))),
+                  const SizedBox(height: 20),
+                  Text(context.tr('request_details') ?? "Request Details",
+                      style: GoogleFonts.plusJakartaSans(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 22,
+                          color: const Color(0xFF1E293B))),
+                  const SizedBox(height: 24),
+
+                  // Modern Property Card Wrap
+                  Container(
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0xFFE2E8F0))),
+                    child: _buildPropertyDetailCard(
+                        log['propertyId'], log['propertyName']),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // Modern User Info Cards
+                  Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(20),
+                          boxShadow: [
+                            BoxShadow(
+                                color: Colors.black.withOpacity(0.03),
+                                blurRadius: 10,
+                                offset: const Offset(0, 4))
+                          ],
+                          border: Border.all(color: const Color(0xFFF1F5F9))),
+                      child: Column(children: [
+                        _buildModernInfoRow(
+                            Icons.person_rounded,
+                            context.tr('name') ?? "Name",
+                            log['userName'] ?? "Guest",
+                            Colors.blue),
+                        const Divider(height: 24, color: Color(0xFFF1F5F9)),
+                        _buildModernInfoRow(
+                            Icons.phone_rounded,
+                            context.tr('phone') ?? "Phone",
+                            _isPro
+                                ? (log['userPhone'] ?? "N/A")
+                                : "•••• ••• (Pro)",
+                            Colors.green),
+                        const Divider(height: 24, color: Color(0xFFF1F5F9)),
+                        _buildModernInfoRow(
+                            Icons.calendar_today_rounded,
+                            context.tr('schedule') ?? "Schedule",
+                            "${log['date']} @ ${log['time']}",
+                            Colors.orange),
+                      ])),
+
+                  const SizedBox(height: 32),
+
+                  // Responsive Buttons
+                  Row(children: [
+                    Expanded(
+                        child: _buildModernActionBtn(
+                            context.tr('chat') ?? "CHAT",
+                            Icons.chat_bubble_rounded,
+                            const Color(0xFF2563EB), () {
+                      Navigator.pop(context);
+                      _navigateToChat(log['userId'], log['userName']);
+                    })),
+                    const SizedBox(width: 12),
+                    Expanded(
+                        child: _buildModernActionBtn(
+                            context.tr('call') ?? "CALL",
+                            Icons.call_rounded,
+                            const Color(0xFF10B981), () {
+                      if (_isPro) {
+                        Navigator.pop(context);
+                        _launchCall(log['userPhone']);
+                      } else {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text(
+                                    "Upgrade to Pro to call leads directly.")));
+                      }
+                    }, isLocked: !_isPro)),
+                  ])
+                ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuickStat(String l, String v, IconData i, Color c) => Expanded(
+      child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: const Color(0xFFF1F5F9))),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                    color: c.withOpacity(0.1), shape: BoxShape.circle),
+                child: Icon(i, color: c, size: 18)),
+            const SizedBox(height: 16),
+            Text(v,
+                style: GoogleFonts.plusJakartaSans(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFF1E293B))),
+            Text(l,
+                style: GoogleFonts.plusJakartaSans(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: const Color(0xFF94A3B8)))
+          ])));
+
+  Widget _buildActivePlanCard() {
+    final expiryTimestamp = _agentData?['planExpiryDate'] as Timestamp?;
+    final expiryDate = expiryTimestamp?.toDate();
+    final formattedDate = expiryDate != null
+        ? DateFormat('MMM dd, yyyy').format(expiryDate)
+        : "Active";
+
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+          color: Colors.green.withOpacity(0.08),
+          border: Border.all(color: Colors.green.withOpacity(0.3)),
+          borderRadius: BorderRadius.circular(28)),
+      child: Row(children: [
+        const Icon(Icons.workspace_premium_rounded,
+            color: Colors.green, size: 32),
+        const SizedBox(width: 16),
+        Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                "Soo Dhawoow!",
-                style: GoogleFonts.poppins(
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                  color: theme.textTheme.bodyLarge?.color,
-                ),
+                "PRO PLAN ACTIVE (${_userPlan.toUpperCase()})",
+                style: GoogleFonts.plusJakartaSans(
+                    color: Colors.green[800],
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
               Text(
-                "Waa kan warbixintaada kooban:",
-                style: GoogleFonts.poppins(
-                  fontSize: 16,
-                  color: Colors.grey.shade600,
-                ),
+                "Valid until: $formattedDate",
+                style: TextStyle(
+                    color: Colors.green[700],
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600),
               ),
-              const SizedBox(height: 24),
-              GridView.count(
-                crossAxisCount: 2,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 16,
-                childAspectRatio: 1.1,
-                children: [
-                  _StatCard(
-                    title: 'Wadarta Guryaha',
-                    value: totalProperties.toString(),
-                    icon: Icons.home_work_rounded,
-                    color: Colors.blue.shade700,
-                  ),
-                  _StatCard(
-                    title: 'Guryaha Banaan',
-                    value: activeListings.toString(),
-                    icon: Icons.store_mall_directory_rounded,
-                    color: Colors.green.shade700,
-                  ),
-                  _StatCard(
-                    title: 'Guryo Kiraysan',
-                    value: rentedProperties.toString(),
-                    icon: Icons.house_siding_rounded,
-                    color: Colors.purple.shade700,
-                  ),
-                  _StatCard(
-                    title: 'Noocyada Guryaha',
-                    value: propertyTypes.toString(),
-                    icon: Icons.category_rounded,
-                    color: Colors.orange.shade700,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 32),
-              Text(
-                "Wadahadaladii Ugu Dambeeyay",
-                style: GoogleFonts.poppins(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: theme.textTheme.bodyLarge?.color,
-                ),
-              ),
-              const SizedBox(height: 16),
-              _buildRecentChats(theme),
             ],
           ),
-        );
-      },
-    );
-  }
-
-  Widget _buildRecentChats(ThemeData theme) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('chats')
-          .where('participants', arrayContains: agentId)
-          .where('unreadCount_$agentId', isGreaterThan: 0)
-          .orderBy('unreadCount_$agentId', descending: true)
-          .orderBy('lastMessageTimestamp', descending: true)
-          .limit(7)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return Card(
-            elevation: 0,
-            color: theme.cardColor.withOpacity(0.5),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const ListTile(
-              leading: CircleAvatar(
-                backgroundColor: Colors.transparent,
-                child: Icon(
-                  Icons.notifications_off_outlined,
-                  color: Colors.grey,
-                ),
-              ),
-              title: Text("Wadahadal cusub ma jiro"),
-              subtitle: Text(
-                "Wadahadalada aan la akhriyin ayaa halkan ka soo muuqan doona.",
-              ),
-            ),
-          );
-        }
-
-        final chats = snapshot.data!.docs;
-
-        return ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: chats.length,
-          itemBuilder: (context, index) {
-            final chatDoc = chats[index];
-            final chatData = chatDoc.data() as Map<String, dynamic>;
-            final participants = List<String>.from(
-              chatData['participants'] ?? [],
-            );
-            final otherUserId = participants.firstWhere(
-              (id) => id != agentId,
-              orElse: () => '',
-            );
-
-            return _RecentChatListItem(
-              chatId: chatDoc.id,
-              otherUserId: otherUserId,
-              lastMessage: chatData['lastMessageText'] ?? '',
-            );
-          },
-        );
-      },
-    );
-  }
-}
-
-// --- Dashboard Tab 2: Properties (with Tabs) ---
-class _PropertiesTab extends StatefulWidget {
-  final String agentId;
-  const _PropertiesTab({required this.agentId});
-
-  @override
-  State<_PropertiesTab> createState() => _PropertiesTabState();
-}
-
-class _PropertiesTabState extends State<_PropertiesTab>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
-  String _searchQuery = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: 5, vsync: this);
-    _tabController.addListener(() {
-      if (_tabController.indexIsChanging) {
-        setState(() {}); // Rebuild to update query
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
-
-  void _showActionDialog(
-    BuildContext context,
-    String title,
-    String content,
-    VoidCallback onConfirm,
-  ) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(content),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text("Jooji"),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).primaryColor,
-            ),
-            onPressed: () {
-              onConfirm();
-              Navigator.of(ctx).pop();
-            },
-            child: const Text(
-              "Haa, Xaqiiji",
-              style: TextStyle(color: Colors.white),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _deleteProperty(BuildContext context, Property property) async {
-    _showActionDialog(
-      context,
-      "Xaqiiji Masixida",
-      "Ma hubtaa inaad si joogto ah u tirtirto '${property.title}'? Tallaabadan dib loogama noqon karo.",
-      () async {
-        try {
-          await FirebaseFirestore.instance
-              .collection('property')
-              .doc(property.id)
-              .delete();
-          for (var url in property.images) {
-            try {
-              await FirebaseStorage.instance.refFromURL(url).delete();
-            } catch (e) {
-              print("Failed to delete image $url: $e");
-            }
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Gurigii waa la masaxay."),
-              backgroundColor: Colors.green,
-            ),
-          );
-        } catch (e) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text("Cillad ayaa dhacday: $e"),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: theme.colorScheme.background,
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: TextField(
-              onChanged: (value) =>
-                  setState(() => _searchQuery = value.toLowerCase()),
-              decoration: InputDecoration(
-                hintText: 'Raadi guri...',
-                prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                filled: true,
-                fillColor: theme.cardColor,
-              ),
-            ),
-          ),
-          TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            labelColor: theme.primaryColor,
-            unselectedLabelColor: Colors.grey,
-            indicatorColor: theme.primaryColor,
-            tabs: const [
-              Tab(text: "Iib Ah"),
-              Tab(text: "Kirayn"),
-              Tab(text: "Dhul"),
-              Tab(text: "La Kireeyay"),
-              Tab(text: "La Iibiyay"),
-            ],
-          ),
-          Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: _buildQuery().snapshots(),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return Center(
-                    child: CircularProgressIndicator(color: theme.primaryColor),
-                  );
-                }
-                if (snapshot.hasError) {
-                  return Center(child: Text("Cillad: ${snapshot.error}"));
-                }
-                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                  return const Center(
-                    child: Text(
-                      'Guryo lama helin. Ku dar gurigaaga ugu horreeya!',
-                    ),
-                  );
-                }
-
-                var properties = snapshot.data!.docs
-                    .map((doc) => Property.fromFirestore(doc))
-                    .toList();
-
-                if (_searchQuery.isNotEmpty) {
-                  properties = properties
-                      .where(
-                        (p) =>
-                            p.title.toLowerCase().contains(_searchQuery) ||
-                            p.keywords.any((k) => k.contains(_searchQuery)),
-                      )
-                      .toList();
-                }
-
-                return GridView.builder(
-                  padding: const EdgeInsets.all(16),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 0.75,
-                  ),
-                  itemCount: properties.length,
-                  itemBuilder: (context, index) {
-                    final property = properties[index];
-                    return _PropertyAgentCard(
-                      property: property,
-                      onDelete: () => _deleteProperty(context, property),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const AddPropertyScreen())),
-        label: const Text("Guri Cusub"),
-        icon: const Icon(Icons.add),
-        backgroundColor: theme.colorScheme.secondary,
-        foregroundColor: theme.colorScheme.onSecondary,
-      ),
-    );
-  }
-
-  Query _buildQuery() {
-    Query query = FirebaseFirestore.instance
-        .collection('property')
-        .where('agentId', isEqualTo: widget.agentId)
-        .orderBy('createdAt', descending: true);
-
-    switch (_tabController.index) {
-      case 0: // For Sale
-        return query
-            .where('isForSale', isEqualTo: true)
-            .where('status', isEqualTo: 'available');
-      case 1: // For Rent
-        return query
-            .where('isForSale', isEqualTo: false)
-            .where('status', isEqualTo: 'available');
-      case 2: // Land
-        return query.where('type', isEqualTo: 'Land');
-      case 3: // Rented
-        return query.where('status', isEqualTo: 'rented_out');
-      case 4: // Sold
-        return query.where('status', isEqualTo: 'sold');
-      default:
-        return query;
-    }
-  }
-}
-
-// --- Dashboard Tab 3: Chats (Modernized) ---
-class _ChatsTab extends StatelessWidget {
-  final String agentId;
-  const _ChatsTab({required this.agentId});
-
-  Future<void> _markAsRead(String chatId) async {
-    await FirebaseFirestore.instance.collection('chats').doc(chatId).set({
-      'unreadCount_$agentId': 0,
-    }, SetOptions(merge: true));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: theme.colorScheme.background,
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('chats')
-            .where('participants', arrayContains: agentId)
-            .orderBy('lastMessageTimestamp', descending: true)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return Center(
-              child: CircularProgressIndicator(color: theme.primaryColor),
-            );
-          }
-          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return const Center(child: Text('Wadahadal cusub ma jiro.'));
-          }
-          final chats = snapshot.data!.docs;
-
-          return ListView.builder(
-            padding: const EdgeInsets.symmetric(vertical: 8.0),
-            itemCount: chats.length,
-            itemBuilder: (context, index) {
-              final chatDoc = chats[index];
-              final chatData = chatDoc.data() as Map<String, dynamic>;
-              final participants = List<String>.from(
-                chatData['participants'] ?? [],
-              );
-              final otherUserId = participants.firstWhere(
-                (id) => id != agentId,
-                orElse: () => '',
-              );
-              final unreadCount = chatData['unreadCount_$agentId'] ?? 0;
-              final bool isUnread = unreadCount > 0;
-
-              return _ChatListItem(
-                otherUserId: otherUserId,
-                lastMessage: chatData['lastMessageText'] ?? '',
-                timestamp: chatData['lastMessageTimestamp'],
-                isUnread: isUnread,
-                onTap: () {
-                  _markAsRead(chatDoc.id);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => ChatScreen(
-                        chatId: chatDoc.id,
-                        recipientId: otherUserId,
-                        recipientName: 'Macmiil',
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-
-// --- Dashboard Tab 4: Profile (Modernized) ---
-class _ProfileTab extends StatelessWidget {
-  final String agentId;
-  const _ProfileTab({required this.agentId});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return StreamBuilder<DocumentSnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('agents')
-          .doc(agentId)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return Center(
-            child: CircularProgressIndicator(color: theme.primaryColor),
-          );
-        }
-        final agentData = snapshot.data!.data() as Map<String, dynamic>? ?? {};
-
-        return Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                CircleAvatar(
-                  radius: 70,
-                  backgroundColor: theme.primaryColor.withOpacity(0.1),
-                  backgroundImage: agentData['photoURL'] != null
-                      ? NetworkImage(agentData['photoURL'])
-                      : null,
-                  child: agentData['photoURL'] == null
-                      ? Icon(Icons.person, size: 70, color: theme.primaryColor)
-                      : null,
-                ),
-                const SizedBox(height: 24),
-                Text(
-                  agentData['displayName'] ?? "Magaca Wakiilka",
-                  style: GoogleFonts.poppins(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  agentData['email'] ?? "wakiil@email.com",
-                  style: GoogleFonts.poppins(
-                    fontSize: 16,
-                    color: Colors.grey.shade600,
-                  ),
-                ),
-                const SizedBox(height: 32),
-                const Divider(),
-                const SizedBox(height: 16),
-                _InfoRow(
-                  icon: Icons.phone_outlined,
-                  text: agentData['phoneNumber'] ?? 'Telefoon lama hayo',
-                ),
-                _InfoRow(
-                  icon: Icons.location_on_outlined,
-                  text: agentData['location'] ?? 'Goob lama hayo',
-                ),
-                _InfoRow(
-                  icon: Icons.home_work_outlined,
-                  text: agentData['address'] ?? 'Ciwaan lama hayo',
-                ),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 8.0,
-                    horizontal: 16.0,
-                  ),
-                  child: Text(
-                    agentData['description'] ?? 'Sharaxaad lama hayo.',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.poppins(
-                      fontSize: 15,
-                      color: Colors.grey.shade700,
-                      height: 1.5,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 32),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: theme.primaryColor,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 30,
-                      vertical: 12,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            EditAgentProfileScreen(agentData: agentData),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.edit_outlined),
-                  label: const Text("Waxka Bedel Akoonka"),
-                ),
-                const SizedBox(height: 16),
-                TextButton.icon(
-                  onPressed: () async {
-                    await FirebaseAuth.instance.signOut();
-                  },
-                  icon: const Icon(Icons.logout, color: Colors.red),
-                  label: const Text(
-                    "Ka Bax",
-                    style: TextStyle(color: Colors.red),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-//##############################################################################
-//--- SECTION 3: WIDGETS AND HELPERS for Dashboard Screens ---
-//##############################################################################
-
-class _StatCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color color;
-
-  const _StatCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Container(
-        padding: const EdgeInsets.all(16.0),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          gradient: LinearGradient(
-            colors: [color.withOpacity(0.8), color],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 32, color: Colors.white),
-            const Spacer(),
-            Text(
-              value,
-              style: GoogleFonts.poppins(
-                fontSize: 36,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            Text(
-              title,
-              style: GoogleFonts.poppins(
-                fontSize: 14,
-                color: Colors.white.withOpacity(0.9),
-              ),
-            ),
-          ],
-        ),
-      ),
+      ]),
     );
   }
-}
 
-class _PropertyAgentCard extends StatelessWidget {
-  final Property property;
-  final VoidCallback onDelete;
-
-  const _PropertyAgentCard({required this.property, required this.onDelete});
-
-  Future<void> _updatePropertyStatus(String newStatus) async {
-    await FirebaseFirestore.instance
-        .collection('property')
-        .doc(property.id)
-        .update({'status': newStatus});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      elevation: 3,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 3,
-            child: CachedNetworkImage(
-              imageUrl: property.images.isNotEmpty
-                  ? property.images.first
-                  : 'https://placehold.co/600x400/E2E8F0/475569?text=Sawir+Majiro',
-              width: double.infinity,
-              fit: BoxFit.cover,
-              placeholder: (context, url) =>
-                  Container(color: Colors.grey.shade200),
-              errorWidget: (context, url, error) => const Icon(Icons.error),
-            ),
-          ),
-          Expanded(
-            flex: 4,
-            child: Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    property.title,
-                    style: GoogleFonts.poppins(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    NumberFormat.currency(
-                      locale: 'en_US',
-                      symbol: '\$',
-                    ).format(property.price),
-                    style: GoogleFonts.poppins(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: theme.primaryColor,
-                    ),
-                  ),
-                  if (!property.isForSale && property.status == 'available')
-                    SwitchListTile(
-                      title: const Text(
-                        'Kiraysan',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      value: false,
-                      onChanged: (val) => _updatePropertyStatus('rented_out'),
-                      dense: true,
-                    ),
-                  if (property.status == 'rented_out')
-                    SwitchListTile(
-                      title: const Text(
-                        'Kiraysan',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      value: true,
-                      onChanged: (val) => _updatePropertyStatus('available'),
-                      dense: true,
-                    ),
-                  const Spacer(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.edit_outlined, size: 20),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                EditPropertyScreen(property: property),
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          size: 20,
-                          color: Colors.red,
-                        ),
-                        onPressed: onDelete,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RecentChatListItem extends StatelessWidget {
-  final String chatId;
-  final String otherUserId;
-  final String lastMessage;
-
-  const _RecentChatListItem({
-    required this.chatId,
-    required this.otherUserId,
-    required this.lastMessage,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance
-          .collection('users')
-          .doc(otherUserId)
-          .get(),
-      builder: (context, userSnapshot) {
-        if (!userSnapshot.hasData) {
-          return const ListTile(title: Text("..."));
-        }
-        final userData =
-            userSnapshot.data?.data() as Map<String, dynamic>? ?? {};
-        final userName = userData['displayName'] ?? 'Macmiil';
-        final photoUrl = userData['photoURL'];
-
-        return Card(
-          elevation: 0,
-          margin: const EdgeInsets.only(bottom: 8),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: ListTile(
-            leading: CircleAvatar(
-              radius: 25,
-              backgroundImage: photoUrl != null ? NetworkImage(photoUrl) : null,
-              child: photoUrl == null ? const Icon(Icons.person) : null,
-            ),
-            title: Text(
-              userName,
-              style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              lastMessage,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.poppins(
-                fontWeight: FontWeight.bold,
-                color: theme.primaryColor,
-              ),
-            ),
-            trailing: CircleAvatar(
-              radius: 5,
-              backgroundColor: theme.primaryColor,
-            ),
-            onTap: () {
-              FirebaseFirestore.instance.collection('chats').doc(chatId).set({
-                'unreadCount_${FirebaseAuth.instance.currentUser?.uid}': 0,
-              }, SetOptions(merge: true));
-
-              Navigator.of(context).push(
+  Widget _buildBoostCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+          gradient: const LinearGradient(
+              colors: [Color(0xFF2563EB), Color(0xFF6366F1)]),
+          borderRadius: BorderRadius.circular(28)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.rocket_launch, color: Colors.white, size: 20),
+          const SizedBox(width: 8),
+          Text(context.tr('boost_sales') ?? "BOOST SALES",
+              style: GoogleFonts.plusJakartaSans(
+                  color: Colors.white, fontWeight: FontWeight.w800))
+        ]),
+        const SizedBox(height: 8),
+        Text(
+            context.tr('unlock_leads_desc') ??
+                "Unlock WhatsApp leads and priority listing placement.",
+            style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        const SizedBox(height: 16),
+        ElevatedButton(
+            onPressed: () => Navigator.push(
+                context,
                 MaterialPageRoute(
-                  builder: (_) => ChatScreen(
-                    chatId: chatId,
-                    recipientId: otherUserId,
-                    recipientName: userName,
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      },
+                    builder: (_) =>
+                        const SubscriptionScreen(initialIsHotel: false))),
+            child: Text(context.tr('upgrade_to_pro') ?? "UPGRADE TO PRO")),
+      ]),
     );
   }
-}
 
-class _ChatListItem extends StatelessWidget {
-  final String otherUserId;
-  final String lastMessage;
-  final Timestamp? timestamp;
-  final bool isUnread;
-  final VoidCallback onTap;
-
-  const _ChatListItem({
-    required this.otherUserId,
-    required this.lastMessage,
-    this.timestamp,
-    required this.isUnread,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+  Widget _buildPropertyDetailCard(String? id, String? name) {
     return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance
-          .collection('users')
-          .doc(otherUserId)
-          .get(),
-      builder: (context, userSnapshot) {
-        if (!userSnapshot.hasData) {
-          return const ListTile(title: Text("..."));
-        }
-        final userData =
-            userSnapshot.data?.data() as Map<String, dynamic>? ?? {};
-        final userName = userData['displayName'] ?? 'Macmiil';
-        final photoUrl = userData['photoURL'];
-        final time = timestamp != null
-            ? DateFormat.jm().format(timestamp!.toDate())
-            : '';
-
-        return ListTile(
-          leading: CircleAvatar(
-            radius: 28,
-            backgroundImage: photoUrl != null ? NetworkImage(photoUrl) : null,
-            child: photoUrl == null ? const Icon(Icons.person) : null,
-          ),
-          title: Text(
-            userName,
-            style: GoogleFonts.poppins(
-              fontWeight: isUnread ? FontWeight.bold : FontWeight.w600,
-            ),
-          ),
-          subtitle: Text(
-            lastMessage,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.poppins(
-              fontWeight: isUnread ? FontWeight.bold : FontWeight.normal,
-              color: isUnread ? theme.textTheme.bodyLarge?.color : Colors.grey,
-            ),
-          ),
-          trailing: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                time,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              if (isUnread) ...[
-                const SizedBox(height: 4),
-                CircleAvatar(radius: 5, backgroundColor: theme.primaryColor),
-              ],
-            ],
-          ),
-          onTap: onTap,
-        );
-      },
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  const _InfoRow({required this.icon, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, color: Colors.grey.shade600, size: 20),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              text,
-              style: GoogleFonts.poppins(fontSize: 16),
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-//##############################################################################
-//--- SECTION 4: ADD/EDIT PROPERTY SCREENS ---
-//##############################################################################
-
-class AddPropertyScreen extends StatefulWidget {
-  const AddPropertyScreen({super.key});
-
-  @override
-  State<AddPropertyScreen> createState() => _AddPropertyScreenState();
-}
-
-class _AddPropertyScreenState extends State<AddPropertyScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _titleController = TextEditingController();
-  final _descriptionController = TextEditingController();
-  final _priceController = TextEditingController();
-  final _discountPriceController = TextEditingController();
-  final _keywordsController = TextEditingController();
-  final _cityController = TextEditingController();
-  final _areaController = TextEditingController();
-  final _gpsController = TextEditingController();
-  LatLng? _selectedCoordinates;
-  final _sizeController = TextEditingController();
-  final _bedroomsController = TextEditingController();
-  final _bathroomsController = TextEditingController();
-  final _floorLevelController = TextEditingController();
-  final _workspaceAreaController = TextEditingController();
-  final _roadAccessController = TextEditingController();
-  final _seatingCapacityController = TextEditingController();
-  final _shopCountController = TextEditingController();
-  final _floorCountController = TextEditingController();
-  String? _selectedType = 'House';
-  bool _isForSale = true;
-  bool _isFeatured = false;
-  bool _hasDiscount = false;
-  bool _hasGate = false;
-  bool _isFurnished = false;
-  bool _hasBalcony = false;
-  bool _hasGarden = false;
-  bool _hasPool = false;
-  bool _isSingleFloor = false;
-  bool _hasPorch = false;
-  bool _hasKitchenette = false;
-  bool _hasMeetingRoom = false;
-  bool _hasInternet = false;
-  bool _hasParking = false;
-  bool _hasFence = false;
-  bool _hasShopfront = false;
-  bool _hasStorage = false;
-  bool _hasRestroom = false;
-  bool _hasStage = false;
-  bool _hasAirConditioning = false;
-  bool _hasFoodCourt = false;
-  bool _hasSecurity = false;
-  bool _hasElevators = false;
-  bool _waterAvailable = false;
-  final List<XFile> _selectedImages = [];
-  final ImagePicker _picker = ImagePicker();
-  bool _isSaving = false;
-  bool _isAgentAdmin = false;
-  bool _isLoadingRole = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchUserRole();
-  }
-
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _descriptionController.dispose();
-    _priceController.dispose();
-    _discountPriceController.dispose();
-    _keywordsController.dispose();
-    _cityController.dispose();
-    _areaController.dispose();
-    _gpsController.dispose();
-    _sizeController.dispose();
-    _bedroomsController.dispose();
-    _bathroomsController.dispose();
-    _floorLevelController.dispose();
-    _workspaceAreaController.dispose();
-    _roadAccessController.dispose();
-    _seatingCapacityController.dispose();
-    _shopCountController.dispose();
-    _floorCountController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _fetchUserRole() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
-      if (mounted) setState(() => _isLoadingRole = false);
-      return;
-    }
-    try {
-      final agentDoc = await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(user.uid)
-          .get();
-      if (mounted && agentDoc.exists) {
-        final role = agentDoc.data()?['role'] ?? 'agent';
-        setState(() {
-          _isAgentAdmin = (role == 'admin');
-        });
-      }
-    } catch (e) {
-      print("Error fetching user role: $e");
-    } finally {
-      if (mounted) setState(() => _isLoadingRole = false);
-    }
-  }
-
-  Future<void> _openMapPicker() async {
-    FocusScope.of(context).unfocus();
-    final LatLng? result = await Navigator.of(context).push<LatLng>(
-      MaterialPageRoute(builder: (context) => const MapPickerScreen()),
-    );
-
-    if (result != null && mounted) {
-      setState(() {
-        _selectedCoordinates = result;
-        _gpsController.text =
-            '${result.latitude.toStringAsFixed(6)}, ${result.longitude.toStringAsFixed(6)}';
-      });
-    }
-  }
-
-  Future<void> _pickImages() async {
-    try {
-      final List<XFile> pickedFiles = await _picker.pickMultiImage(
-        imageQuality: 85,
-      );
-      if (pickedFiles.isNotEmpty) {
-        setState(() => _selectedImages.addAll(pickedFiles));
-      }
-    } catch (e) {
-      _showSnackBar('Error picking images: $e');
-    }
-  }
-
-  Future<void> _addProperty() async {
-    if (!_formKey.currentState!.validate()) {
-      _showSnackBar('Please fill all required fields.');
-      return;
-    }
-    if (_selectedImages.isEmpty) {
-      _showSnackBar('Please select at least one image.');
-      return;
-    }
-
-    setState(() => _isSaving = true);
-
-    try {
-      final List<String> imageUrls = [];
-      for (final imageFile in _selectedImages) {
-        final Uint8List fileBytes = await imageFile.readAsBytes();
-        final String fileName =
-            'prop_${DateTime.now().millisecondsSinceEpoch}_${imageFile.name}';
-        final ref = FirebaseStorage.instance
-            .ref()
-            .child('property_images')
-            .child(fileName);
-        await ref.putData(fileBytes);
-        final url = await ref.getDownloadURL();
-        imageUrls.add(url);
-      }
-
-      final keywords = _keywordsController.text
-          .split(',')
-          .map((e) => e.trim().toLowerCase())
-          .where((e) => e.isNotEmpty)
-          .toSet()
-          .toList();
-      final currentUser = FirebaseAuth.instance.currentUser;
-      if (currentUser == null) {
-        throw Exception("User not logged in");
-      }
-
-      // --- FIX: SAVING DATA IN NESTED FORMAT TO MATCH add_pro.dart ---
-      final String gpsCoordinatesString = _gpsController.text.trim();
-
-      final Map<String, dynamic> propertyData = {
-        'title': _titleController.text.trim(),
-        'type': _selectedType,
-        'description': _descriptionController.text.trim(),
-        'images': imageUrls,
-        'searchKeywords': keywords,
-        'createdAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-        'status': 'available',
-        'isArchived': false,
-        'agentId': currentUser.uid,
-        'agentName': currentUser.displayName ?? 'GuriUp Agent',
-        'price': num.tryParse(_priceController.text) ?? 0,
-        'isForSale': _isForSale,
-        'discountPrice': num.tryParse(_discountPriceController.text) ?? 0,
-        'hasDiscount': _hasDiscount,
-        'featured': _isAgentAdmin ? _isFeatured : false,
-        'favoritedBy': [],
-
-        // Nested location map
-        'location': {
-          'city': _cityController.text.trim(),
-          'area': _areaController.text.trim(),
-          'gpsCoordinates': gpsCoordinatesString,
-        },
-
-        // Nested features map
-        'features': {
-          'size': num.tryParse(_sizeController.text) ?? 0,
-          'bedrooms': int.tryParse(_bedroomsController.text) ?? 0,
-          'bathrooms': int.tryParse(_bathroomsController.text) ?? 0,
-          'isFurnished': _isFurnished,
-          'floorLevel': int.tryParse(_floorLevelController.text) ?? 0,
-          'hasBalcony': _hasBalcony,
-          'hasGarden': _hasGarden,
-          'hasPool': _hasPool,
-          'isSingleFloor': _isSingleFloor,
-          'hasPorch': _hasPorch,
-          'hasKitchenette': _hasKitchenette,
-          'hasGate': _hasGate,
-          'waterAvailable': _waterAvailable,
-          'workspaceArea': num.tryParse(_workspaceAreaController.text) ?? 0,
-          'hasMeetingRoom': _hasMeetingRoom,
-          'hasInternet': _hasInternet,
-          'hasParking': _hasParking,
-          'roadAccess': _roadAccessController.text.trim(),
-          'hasFence': _hasFence,
-          'hasShopfront': _hasShopfront,
-          'hasStorage': _hasStorage,
-          'hasRestroom': _hasRestroom,
-          'hasStage': _hasStage,
-          'seatingCapacity': int.tryParse(_seatingCapacityController.text) ?? 0,
-          'hasAirConditioning': _hasAirConditioning,
-          'shopCount': int.tryParse(_shopCountController.text) ?? 0,
-          'hasFoodCourt': _hasFoodCourt,
-          'hasSecurity': _hasSecurity,
-          'floorCount': int.tryParse(_floorCountController.text) ?? 0,
-          'hasElevators': _hasElevators,
-        },
-      };
-
-      await FirebaseFirestore.instance.collection('property').add(propertyData);
-      _showSnackBar('Property added successfully!', isError: false);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      _showSnackBar('An error occurred: $e');
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  void _showSnackBar(String message, {bool isError = true}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red : Colors.green,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text("Add New Property")),
-      body: _buildForm(),
-    );
-  }
-
-  Widget _buildForm() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24.0),
-      child: Form(
-        key: _formKey,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              "Property Details",
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 20),
-            _buildTextFormField(
-              controller: _titleController,
-              label: "Property Title",
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _descriptionController,
-              label: "Description",
-              maxLines: 4,
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              value: _selectedType,
-              decoration: const InputDecoration(
-                labelText: "Property Type",
-                border: OutlineInputBorder(),
-              ),
-              items:
-                  [
-                        'House',
-                        'Apartment',
-                        'Villa',
-                        'Bungalow',
-                        'Office',
-                        'Land',
-                        'Studio',
-                        'Business',
-                        'Hall',
-                        'Mall',
-                        'Building',
-                      ]
-                      .map(
-                        (label) =>
-                            DropdownMenuItem(child: Text(label), value: label),
-                      )
-                      .toList(),
-              onChanged: (value) => setState(() => _selectedType = value),
-              validator: (value) =>
-                  value == null ? 'Please select a type' : null,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _priceController,
-              label: "Price (\$)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 24),
-            Text("Location", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _cityController,
-                    label: "City",
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _areaController,
-                    label: "Area",
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _gpsController,
-              decoration: InputDecoration(
-                labelText: "GPS Coordinates (Optional)",
-                hintText: "lat, lng or tap button",
-                border: OutlineInputBorder(
+      future: FirebaseFirestore.instance.collection('property').doc(id).get(),
+      builder: (context, snap) {
+        final data = snap.data?.data() as Map<String, dynamic>?;
+        final img = (data?['images'] as List?)?.first;
+        return Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+                border: Border.all(color: const Color(0xFFF1F5F9)),
+                borderRadius: BorderRadius.circular(20)),
+            child: Row(children: [
+              ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _openMapPicker,
-              icon: const Icon(Icons.map_outlined),
-              label: const Text("Select on Map"),
-            ),
-            const SizedBox(height: 24),
-            Text("Features", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              child: _buildDynamicFeatureFields(),
-            ),
-            const SizedBox(height: 24),
-            Text("Images", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 10),
-            _buildImagePreviews(),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: _pickImages,
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: const Text("Add Images"),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              "Visibility & Status",
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _keywordsController,
-              label: "Keywords (comma separated)",
-              isRequired: false,
-            ),
-            const SizedBox(height: 16),
-            SwitchListTile(
-              title: const Text('Enable Discount'),
-              value: _hasDiscount,
-              onChanged: (val) => setState(() => _hasDiscount = val),
-            ),
-            if (_hasDiscount) ...[
-              const SizedBox(height: 16),
-              _buildTextFormField(
-                controller: _discountPriceController,
-                label: "Discount Price (\$)",
-                keyboardType: TextInputType.number,
-              ),
-            ],
-            if (_isLoadingRole)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20.0),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_isAgentAdmin)
-              SwitchListTile(
-                title: const Text('Mark as Featured'),
-                subtitle: const Text('Only admins can see this option.'),
-                value: _isFeatured,
-                onChanged: (val) => setState(() => _isFeatured = val),
-              ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              title: Text(_isForSale ? 'Status: For Sale' : 'Status: For Rent'),
-              value: _isForSale,
-              onChanged: (val) => setState(() => _isForSale = val),
-            ),
-            const SizedBox(height: 40),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                icon: _isSaving
-                    ? const SizedBox.shrink()
-                    : const Icon(Icons.add_circle_outline),
-                onPressed: _isSaving ? null : _addProperty,
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                ),
-                label: _isSaving
-                    ? const CircularProgressIndicator(color: Colors.white)
-                    : const Text(
-                        "Add Property",
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDynamicFeatureFields() {
-    switch (_selectedType) {
-      case 'House':
-      case 'Villa':
-      case 'Bungalow':
-        return Column(
-          key: ValueKey(_selectedType),
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bedroomsController,
-                    label: "Bedrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bathroomsController,
-                    label: "Bathrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _sizeController,
-              label: "Size (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            _buildCheckbox(
-              title: "Is Furnished?",
-              value: _isFurnished,
-              onChanged: (val) => setState(() => _isFurnished = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Gate?",
-              value: _hasGate,
-              onChanged: (val) => setState(() => _hasGate = val!),
-            ),
-            if (_selectedType == 'Villa') ...[
-              _buildCheckbox(
-                title: "Has Pool?",
-                value: _hasPool,
-                onChanged: (val) => setState(() => _hasPool = val!),
-              ),
-              _buildCheckbox(
-                title: "Has Garden?",
-                value: _hasGarden,
-                onChanged: (val) => setState(() => _hasGarden = val!),
-              ),
-            ],
-            if (_selectedType == 'Bungalow')
-              _buildCheckbox(
-                title: "Has Porch?",
-                value: _hasPorch,
-                onChanged: (val) => setState(() => _hasPorch = val!),
-              ),
-          ],
-        );
-      case 'Apartment':
-      case 'Studio':
-        return Column(
-          key: ValueKey(_selectedType),
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bedroomsController,
-                    label: "Bedrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bathroomsController,
-                    label: "Bathrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _floorLevelController,
-              label: "Floor Level",
-              keyboardType: TextInputType.number,
-            ),
-            _buildCheckbox(
-              title: "Has Balcony?",
-              value: _hasBalcony,
-              onChanged: (val) => setState(() => _hasBalcony = val!),
-            ),
-            if (_selectedType == 'Studio')
-              _buildCheckbox(
-                title: "Has Kitchenette?",
-                value: _hasKitchenette,
-                onChanged: (val) => setState(() => _hasKitchenette = val!),
-              ),
-          ],
-        );
-      case 'Office':
-      case 'Business':
-        return Column(
-          key: ValueKey(_selectedType),
-          children: [
-            _buildTextFormField(
-              controller: _workspaceAreaController,
-              label: "Workspace Area (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildCheckbox(
-              title: "Has Meeting Room?",
-              value: _hasMeetingRoom,
-              onChanged: (val) => setState(() => _hasMeetingRoom = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Internet?",
-              value: _hasInternet,
-              onChanged: (val) => setState(() => _hasInternet = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val!),
-            ),
-            if (_selectedType == 'Business') ...[
-              _buildCheckbox(
-                title: "Has Shopfront?",
-                value: _hasShopfront,
-                onChanged: (val) => setState(() => _hasShopfront = val!),
-              ),
-              _buildCheckbox(
-                title: "Has Storage?",
-                value: _hasStorage,
-                onChanged: (val) => setState(() => _hasStorage = val!),
-              ),
-              _buildCheckbox(
-                title: "Has Restroom?",
-                value: _hasRestroom,
-                onChanged: (val) => setState(() => _hasRestroom = val!),
-              ),
-            ],
-          ],
-        );
-      case 'Land':
-        return Column(
-          key: const ValueKey('Land'),
-          children: [
-            _buildTextFormField(
-              controller: _sizeController,
-              label: "Size (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _roadAccessController,
-              label: "Road Access",
-            ),
-            _buildCheckbox(
-              title: "Is Fenced?",
-              value: _hasFence,
-              onChanged: (val) => setState(() => _hasFence = val!),
-            ),
-          ],
-        );
-      case 'Hall':
-        return Column(
-          key: const ValueKey('Hall'),
-          children: [
-            _buildTextFormField(
-              controller: _seatingCapacityController,
-              label: "Seating Capacity",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildCheckbox(
-              title: "Has Stage/Podium?",
-              value: _hasStage,
-              onChanged: (val) => setState(() => _hasStage = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Air Conditioning?",
-              value: _hasAirConditioning,
-              onChanged: (val) => setState(() => _hasAirConditioning = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val!),
-            ),
-          ],
-        );
-      case 'Mall':
-      case 'Building':
-        return Column(
-          key: ValueKey(_selectedType),
-          children: [
-            _buildTextFormField(
-              controller: _floorCountController,
-              label: "Number of Floors",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            if (_selectedType == 'Mall') ...[
-              _buildTextFormField(
-                controller: _shopCountController,
-                label: "Number of Shops",
-                keyboardType: TextInputType.number,
-              ),
-              const SizedBox(height: 16),
-            ],
-            _buildCheckbox(
-              title: "Has Elevators?",
-              value: _hasElevators,
-              onChanged: (val) => setState(() => _hasElevators = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val!),
-            ),
-            _buildCheckbox(
-              title: "Has Security?",
-              value: _hasSecurity,
-              onChanged: (val) => setState(() => _hasSecurity = val!),
-            ),
-            if (_selectedType == 'Mall')
-              _buildCheckbox(
-                title: "Has Food Court?",
-                value: _hasFoodCourt,
-                onChanged: (val) => setState(() => _hasFoodCourt = val!),
-              ),
-          ],
-        );
-      default:
-        return const SizedBox.shrink();
-    }
-  }
-
-  Widget _buildTextFormField({
-    required TextEditingController controller,
-    required String label,
-    TextInputType keyboardType = TextInputType.text,
-    int maxLines = 1,
-    bool isRequired = true,
-  }) {
-    return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      maxLines: maxLines,
-      decoration: InputDecoration(
-        labelText: label,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      validator: (value) {
-        if (isRequired && (value == null || value.isEmpty)) {
-          return 'Please enter a $label';
-        }
-        return null;
+                  child: img != null
+                      ? CachedNetworkImage(
+                          imageUrl: img,
+                          width: 60,
+                          height: 60,
+                          fit: BoxFit.cover)
+                      : const SizedBox(
+                          width: 60, height: 60, child: Icon(Icons.home))),
+              const SizedBox(width: 16),
+              Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Text(name ?? "Property",
+                        style: GoogleFonts.plusJakartaSans(
+                            fontWeight: FontWeight.w700, fontSize: 14)),
+                    Text(data?['location']?['city'] ?? "Somaliland",
+                        style:
+                            const TextStyle(fontSize: 11, color: Colors.grey))
+                  ]))
+            ]));
       },
     );
   }
 
-  Widget _buildCheckbox({
-    required String title,
-    required bool value,
-    required ValueChanged<bool?> onChanged,
-  }) {
-    return CheckboxListTile(
-      title: Text(title),
-      value: value,
-      onChanged: onChanged,
-      controlAffinity: ListTileControlAffinity.leading,
-      contentPadding: EdgeInsets.zero,
-    );
-  }
-
-  Widget _buildImagePreviews() {
-    if (_selectedImages.isEmpty) return const SizedBox.shrink();
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-      ),
-      itemCount: _selectedImages.length,
-      itemBuilder: (context, index) {
-        final imageFile = _selectedImages[index];
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.file(File(imageFile.path), fit: BoxFit.cover),
-              ),
-            ),
-            Positioned(
-              top: 4,
-              right: 4,
-              child: GestureDetector(
-                onTap: () => setState(() => _selectedImages.removeAt(index)),
-                child: Container(
-                  decoration: const BoxDecoration(
-                    color: Colors.black54,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.close, color: Colors.white, size: 18),
-                ),
-              ),
-            ),
-          ],
-        );
+  Widget _buildMiniLogList() {
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: ApiService.getTourRequests(currentUser?.uid ?? ''),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData || snapshot.data!.isEmpty) {
+          return Text(context.tr('no_recent_requests') ?? "No recent requests.",
+              style: const TextStyle(color: Colors.grey, fontSize: 12));
+        }
+        
+        final logs = snapshot.data!.take(3).toList();
+        
+        return Column(
+            children: logs.map((data) {
+          return ListTile(
+              title: Text(data['propertyName'] ?? "Property",
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.bold)),
+              subtitle: Text(data['date'] ?? ""),
+              trailing: const Icon(Icons.chevron_right));
+        }).toList());
       },
     );
   }
-}
 
-class EditPropertyScreen extends StatefulWidget {
-  final Property property;
-  const EditPropertyScreen({super.key, required this.property});
-
-  @override
-  State<EditPropertyScreen> createState() => _EditPropertyScreenState();
-}
-
-class _EditPropertyScreenState extends State<EditPropertyScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _titleController = TextEditingController();
-  final _descriptionController = TextEditingController();
-  final _priceController = TextEditingController();
-  final _discountPriceController = TextEditingController();
-  final _keywordsController = TextEditingController();
-  final _cityController = TextEditingController();
-  final _areaController = TextEditingController();
-  final _gpsController = TextEditingController();
-  LatLng? _selectedCoordinates;
-  final _sizeController = TextEditingController();
-  final _bedroomsController = TextEditingController();
-  final _bathroomsController = TextEditingController();
-  final _workspaceAreaController = TextEditingController();
-  final _roadAccessController = TextEditingController();
-  final _seatingCapacityController = TextEditingController();
-  final _shopCountController = TextEditingController();
-  final _floorCountController = TextEditingController();
-  final _floorLevelController = TextEditingController();
-  String? _selectedType;
-  bool _isForSale = true;
-  bool _isFeatured = false;
-  bool _hasDiscount = false;
-  bool _hasGate = false;
-  bool _isFurnished = false;
-  bool _hasBalcony = false;
-  bool _hasGarden = false;
-  bool _hasPool = false;
-  bool _isSingleFloor = false;
-  bool _hasPorch = false;
-  bool _hasKitchenette = false;
-  bool _hasMeetingRoom = false;
-  bool _hasInternet = false;
-  bool _hasParking = false;
-  bool _hasFence = false;
-  bool _hasShopfront = false;
-  bool _hasStorage = false;
-  bool _hasRestroom = false;
-  bool _hasStage = false;
-  bool _hasAirConditioning = false;
-  bool _hasFoodCourt = false;
-  bool _hasSecurity = false;
-  bool _hasElevators = false;
-  final List<String> _existingImageUrls = [];
-  final List<XFile> _newlySelectedImages = [];
-  final List<String> _imagesToRemove = [];
-  final ImagePicker _picker = ImagePicker();
-  bool _isSaving = false;
-  bool _isAgentAdmin = false;
-  bool _isLoadingRole = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchUserRole();
-    _populateFormFields();
+  void _launchCall(String? phone) async {
+    if (phone != null) await launchUrl(Uri.parse("tel:$phone"));
   }
 
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _descriptionController.dispose();
-    _priceController.dispose();
-    _discountPriceController.dispose();
-    _keywordsController.dispose();
-    _cityController.dispose();
-    _areaController.dispose();
-    _gpsController.dispose();
-    _sizeController.dispose();
-    _bedroomsController.dispose();
-    _bathroomsController.dispose();
-    _workspaceAreaController.dispose();
-    _roadAccessController.dispose();
-    _seatingCapacityController.dispose();
-    _shopCountController.dispose();
-    _floorCountController.dispose();
-    _floorLevelController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _fetchUserRole() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
-      if (mounted) setState(() => _isLoadingRole = false);
-      return;
-    }
-    try {
-      final agentDoc = await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(user.uid)
-          .get();
-      if (mounted && agentDoc.exists) {
-        final role = agentDoc.data()?['role'] ?? 'agent';
-        setState(() {
-          _isAgentAdmin = (role == 'admin');
-        });
-      }
-    } catch (e) {
-      print("Error fetching user role: $e");
-    } finally {
-      if (mounted) setState(() => _isLoadingRole = false);
-    }
-  }
-
-  void _populateFormFields() {
-    final p = widget.property;
-
-    _titleController.text = p.title;
-    _descriptionController.text = p.description;
-    _priceController.text = p.price.toString();
-    _discountPriceController.text = p.discountPrice.toString();
-    _keywordsController.text = p.keywords.join(', ');
-    _cityController.text = p.city;
-    _areaController.text = p.area;
-
-    // The property model from agent_dashboard has coordinates as LatLng
-    _selectedCoordinates = p.coordinates;
-    if (_selectedCoordinates != null) {
-      _gpsController.text =
-          '${_selectedCoordinates!.latitude.toStringAsFixed(6)}, ${_selectedCoordinates!.longitude.toStringAsFixed(6)}';
-    }
-
-    _sizeController.text = p.size.toString();
-    _bedroomsController.text = p.bedrooms.toString();
-    _bathroomsController.text = p.bathrooms.toString();
-    _workspaceAreaController.text = p.workspaceArea.toString();
-    _roadAccessController.text = p.roadAccess;
-    _seatingCapacityController.text = p.seatingCapacity.toString();
-    _shopCountController.text = p.shopCount.toString();
-    _floorCountController.text = p.floorCount.toString();
-    _floorLevelController.text = p.floorLevel.toString();
-
-    _selectedType = p.type;
-    _isForSale = p.isForSale;
-
-    _hasDiscount = p.hasDiscount;
-    _isFeatured = p.isFeatured;
-
-    _hasGate = p.hasGate;
-    _isFurnished = p.isFurnished;
-    _hasBalcony = p.hasBalcony;
-    _hasGarden = p.hasGarden;
-    _hasPool = p.hasPool;
-    _isSingleFloor = p.isSingleFloor;
-    _hasPorch = p.hasPorch;
-    _hasKitchenette = p.hasKitchenette;
-    _hasMeetingRoom = p.hasMeetingRoom;
-    _hasInternet = p.hasInternet;
-    _hasParking = p.hasParking;
-    _hasFence = p.hasFence;
-    _hasShopfront = p.hasShopfront;
-    _hasStorage = p.hasStorage;
-    _hasRestroom = p.hasRestroom;
-    _hasStage = p.hasStage;
-    _hasAirConditioning = p.hasAirConditioning;
-    _hasFoodCourt = p.hasFoodCourt;
-    _hasSecurity = p.hasSecurity;
-    _hasElevators = p.hasElevators;
-
-    _existingImageUrls.addAll(p.images);
-  }
-
-  Future<void> _openMapPicker() async {
-    FocusScope.of(context).unfocus();
-    final LatLng? result = await Navigator.of(context).push<LatLng>(
-      MaterialPageRoute(
-        builder: (context) =>
-            MapPickerScreen(initialLocation: _selectedCoordinates),
-      ),
-    );
-
-    if (result != null && mounted) {
-      setState(() {
-        _selectedCoordinates = result;
-        _gpsController.text =
-            '${result.latitude.toStringAsFixed(6)}, ${result.longitude.toStringAsFixed(6)}';
-      });
-    }
-  }
-
-  Future<void> _pickImages() async {
-    try {
-      final List<XFile> pickedFiles = await _picker.pickMultiImage(
-        imageQuality: 85,
-      );
-      if (pickedFiles.isNotEmpty) {
-        setState(() => _newlySelectedImages.addAll(pickedFiles));
-      }
-    } catch (e) {
-      _showSnackBar('Error picking images: $e');
-    }
-  }
-
-  Future<void> _saveChanges() async {
-    if (!_formKey.currentState!.validate()) {
-      _showSnackBar('Please fill all required fields.');
-      return;
-    }
-    setState(() => _isSaving = true);
-
-    try {
-      for (final imageUrl in _imagesToRemove) {
-        try {
-          await FirebaseStorage.instance.refFromURL(imageUrl).delete();
-        } catch (e) {
-          print("Could not delete image $imageUrl: $e");
-        }
-      }
-
-      final List<String> newlyUploadedUrls = [];
-      for (final imageFile in _newlySelectedImages) {
-        final Uint8List fileBytes = await imageFile.readAsBytes();
-        final String fileName =
-            'prop_${DateTime.now().millisecondsSinceEpoch}_${imageFile.name}';
-        final ref = FirebaseStorage.instance
-            .ref()
-            .child('property_images')
-            .child(fileName);
-        await ref.putData(fileBytes);
-        final url = await ref.getDownloadURL();
-        newlyUploadedUrls.add(url);
-      }
-
-      final List<String> finalImageUrls = [
-        ..._existingImageUrls.where((url) => !_imagesToRemove.contains(url)),
-        ...newlyUploadedUrls,
-      ];
-
-      final keywords = _keywordsController.text
-          .split(',')
-          .map((e) => e.trim().toLowerCase())
-          .where((e) => e.isNotEmpty)
-          .toSet()
-          .toList();
-
-      final String gpsCoordinatesString = _gpsController.text.trim();
-
-      // --- FIX: SAVING DATA IN NESTED FORMAT TO MATCH add_pro.dart ---
-      final propertyData = {
-        'title': _titleController.text.trim(),
-        'description': _descriptionController.text.trim(),
-        'price': num.tryParse(_priceController.text) ?? 0,
-        'type': _selectedType,
-        'isForSale': _isForSale,
-        'featured': _isAgentAdmin ? _isFeatured : false,
-        'images': finalImageUrls,
-        'searchKeywords': keywords,
-        'updatedAt': FieldValue.serverTimestamp(),
-        'hasDiscount': _hasDiscount,
-        'discountPrice': num.tryParse(_discountPriceController.text) ?? 0,
-
-        // Nested location map
-        'location': {
-          'city': _cityController.text.trim(),
-          'area': _areaController.text.trim(),
-          'gpsCoordinates': gpsCoordinatesString,
-        },
-
-        // Nested features map
-        'features': {
-          'bedrooms': int.tryParse(_bedroomsController.text) ?? 0,
-          'bathrooms': int.tryParse(_bathroomsController.text) ?? 0,
-          'size': num.tryParse(_sizeController.text) ?? 0,
-          'hasGate': _hasGate,
-          'isFurnished': _isFurnished,
-          'floorLevel': int.tryParse(_floorLevelController.text) ?? 0,
-          'hasBalcony': _hasBalcony,
-          'hasGarden': _hasGarden,
-          'hasPool': _hasPool,
-          'isSingleFloor': _isSingleFloor,
-          'hasPorch': _hasPorch,
-          'hasKitchenette': _hasKitchenette,
-          'workspaceArea': num.tryParse(_workspaceAreaController.text) ?? 0,
-          'hasMeetingRoom': _hasMeetingRoom,
-          'hasInternet': _hasInternet,
-          'hasParking': _hasParking,
-          'hasFence': _hasFence,
-          'roadAccess': _roadAccessController.text.trim(),
-          'hasShopfront': _hasShopfront,
-          'hasStorage': _hasStorage,
-          'hasRestroom': _hasRestroom,
-          'hasStage': _hasStage,
-          'seatingCapacity': int.tryParse(_seatingCapacityController.text) ?? 0,
-          'hasAirConditioning': _hasAirConditioning,
-          'shopCount': int.tryParse(_shopCountController.text) ?? 0,
-          'hasFoodCourt': _hasFoodCourt,
-          'hasSecurity': _hasSecurity,
-          'floorCount': int.tryParse(_floorCountController.text) ?? 0,
-          'hasElevators': _hasElevators,
-        },
-      };
-
-      await FirebaseFirestore.instance
-          .collection('property')
-          .doc(widget.property.id)
-          .update(propertyData);
-
-      _showSnackBar('Property updated successfully!', isError: false);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      _showSnackBar('An error occurred during save: $e');
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  void _showSnackBar(String message, {bool isError = true}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red : Colors.green,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("Edit Property"),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0),
-            child: _isSaving
-                ? const CircularProgressIndicator(color: Colors.white)
-                : IconButton(
-                    icon: const Icon(Icons.save_outlined),
-                    onPressed: _saveChanges,
-                    tooltip: "Save Changes",
-                  ),
-          ),
-        ],
-      ),
-      body: _buildForm(),
-    );
-  }
-
-  Widget _buildForm() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24.0),
-      child: Form(
-        key: _formKey,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              "Property Details",
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 20),
-            _buildTextFormField(
-              controller: _titleController,
-              label: "Property Title",
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _descriptionController,
-              label: "Description",
-              maxLines: 4,
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              value: _selectedType,
-              decoration: const InputDecoration(
-                labelText: "Property Type",
-                border: OutlineInputBorder(),
-              ),
-              items:
-                  [
-                        'House',
-                        'Apartment',
-                        'Villa',
-                        'Bungalow',
-                        'Office',
-                        'Land',
-                        'Studio',
-                        'Business',
-                        'Hall',
-                        'Mall',
-                        'Building',
-                      ]
-                      .map(
-                        (label) =>
-                            DropdownMenuItem(child: Text(label), value: label),
-                      )
-                      .toList(),
-              onChanged: (value) => setState(() => _selectedType = value!),
-              validator: (value) =>
-                  value == null ? 'Please select a type' : null,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _priceController,
-              label: "Price (\$)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 24),
-            Text("Location", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _cityController,
-                    label: "City",
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _areaController,
-                    label: "Area",
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _gpsController,
-              decoration: InputDecoration(
-                labelText: "GPS Coordinates (lat, lng)",
+  Widget _buildEditableField(
+          String label, TextEditingController ctrl, IconData icon,
+          {bool isBio = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: TextField(
+            controller: ctrl,
+            maxLines: isBio ? 4 : 1,
+            decoration: InputDecoration(
+                labelText: label,
+                prefixIcon: Icon(icon),
+                filled: true,
+                fillColor: const Color(0xFFF8F9FA),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _openMapPicker,
-              icon: const Icon(Icons.map_outlined),
-              label: const Text("Select on Map"),
-            ),
-            const SizedBox(height: 24),
-            Text("Features", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            _buildDynamicFeatureFields(),
-            const SizedBox(height: 24),
-            Text("Images", style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 10),
-            _buildImagePreviews(),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: _pickImages,
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: const Text("Add More Images"),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              "Searchability & Status",
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _keywordsController,
-              label: "Keywords (comma separated)",
-            ),
-            const SizedBox(height: 16),
-            SwitchListTile(
-              title: const Text('Enable Discount'),
-              subtitle: const Text('Shows a reduced price for this property.'),
-              value: _hasDiscount,
-              onChanged: (val) => setState(() => _hasDiscount = val),
-              activeColor: Theme.of(context).primaryColor,
-            ),
-            if (_hasDiscount) ...[
-              const SizedBox(height: 16),
-              _buildTextFormField(
-                controller: _discountPriceController,
-                label: "Discount Price (\$)",
-                keyboardType: TextInputType.number,
-              ),
-            ],
-            if (_isLoadingRole)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 20.0),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_isAgentAdmin)
-              SwitchListTile(
-                title: const Text('Mark as Featured'),
-                subtitle: const Text('Only admins can see this option.'),
-                value: _isFeatured,
-                onChanged: (val) => setState(() => _isFeatured = val),
-              ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              title: Text(_isForSale ? 'Status: For Sale' : 'Status: For Rent'),
-              value: _isForSale,
-              onChanged: (val) => setState(() => _isForSale = val),
-              activeColor: Theme.of(context).primaryColor,
-            ),
-            const SizedBox(height: 40),
-          ],
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide.none))),
+      );
+
+  Widget _buildDetailSectionLabel(String t) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(t,
+          style: GoogleFonts.plusJakartaSans(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: const Color(0xFF94A3B8),
+              letterSpacing: 1.2)));
+  Widget _buildModernSectionTitle(String title) => Text(title,
+      style: GoogleFonts.plusJakartaSans(
+          fontSize: 16, fontWeight: FontWeight.w800));
+  Widget _buildSectionLabel(String t) => Text(t,
+      style: GoogleFonts.plusJakartaSans(
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          color: const Color(0xFF94A3B8)));
+  Widget _buildModernInfoRow(
+      IconData icon, String label, String value, Color iconColor) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+              color: iconColor.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(12)),
+          child: Icon(icon, size: 18, color: iconColor),
         ),
-      ),
+        const SizedBox(width: 16),
+        Text(label,
+            style: GoogleFonts.plusJakartaSans(
+                color: const Color(0xFF64748B),
+                fontSize: 13,
+                fontWeight: FontWeight.bold)),
+        const Spacer(),
+        Text(value,
+            style: GoogleFonts.plusJakartaSans(
+                color: const Color(0xFF1E293B),
+                fontSize: 14,
+                fontWeight: FontWeight.w800)),
+      ],
     );
   }
 
-  Widget _buildDynamicFeatureFields() {
-    switch (_selectedType) {
-      case 'House':
-      case 'Villa':
-      case 'Bungalow':
-      case 'Studio':
-        return Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bedroomsController,
-                    label: "Bedrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bathroomsController,
-                    label: "Bathrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _sizeController,
-              label: "Size (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            _buildCheckbox(
-              title: "Is Furnished?",
-              value: _isFurnished,
-              onChanged: (val) => setState(() => _isFurnished = val ?? false),
-            ),
-            if (_selectedType == 'House' || _selectedType == 'Villa')
-              _buildCheckbox(
-                title: "Has Gate?",
-                value: _hasGate,
-                onChanged: (val) => setState(() => _hasGate = val ?? false),
-              ),
-            if (_selectedType == 'Villa')
-              _buildCheckbox(
-                title: "Has Pool?",
-                value: _hasPool,
-                onChanged: (val) => setState(() => _hasPool = val ?? false),
-              ),
-            if (_selectedType == 'Villa')
-              _buildCheckbox(
-                title: "Has Garden?",
-                value: _hasGarden,
-                onChanged: (val) => setState(() => _hasGarden = val ?? false),
-              ),
-            if (_selectedType == 'Bungalow')
-              _buildCheckbox(
-                title: "Has Porch?",
-                value: _hasPorch,
-                onChanged: (val) => setState(() => _hasPorch = val ?? false),
-              ),
-            if (_selectedType == 'Studio')
-              _buildCheckbox(
-                title: "Has Kitchenette?",
-                value: _hasKitchenette,
-                onChanged: (val) =>
-                    setState(() => _hasKitchenette = val ?? false),
-              ),
-            if (_selectedType == 'Studio')
-              _buildCheckbox(
-                title: "Has Balcony?",
-                value: _hasBalcony,
-                onChanged: (val) => setState(() => _hasBalcony = val ?? false),
-              ),
-          ],
-        );
-      case 'Apartment':
-        return Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bedroomsController,
-                    label: "Bedrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _buildTextFormField(
-                    controller: _bathroomsController,
-                    label: "Bathrooms",
-                    keyboardType: TextInputType.number,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _floorLevelController,
-              label: "Floor Level",
-              keyboardType: TextInputType.number,
-            ),
-            _buildCheckbox(
-              title: "Has Balcony?",
-              value: _hasBalcony,
-              onChanged: (val) => setState(() => _hasBalcony = val ?? false),
-            ),
-          ],
-        );
-      case 'Office':
-      case 'Business':
-        return Column(
-          children: [
-            _buildTextFormField(
-              controller: _workspaceAreaController,
-              label: "Workspace Area (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildCheckbox(
-              title: "Has Meeting Room?",
-              value: _hasMeetingRoom,
-              onChanged: (val) =>
-                  setState(() => _hasMeetingRoom = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Internet?",
-              value: _hasInternet,
-              onChanged: (val) => setState(() => _hasInternet = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val ?? false),
-            ),
-            if (_selectedType == 'Business')
-              _buildCheckbox(
-                title: "Has Shopfront?",
-                value: _hasShopfront,
-                onChanged: (val) =>
-                    setState(() => _hasShopfront = val ?? false),
-              ),
-            if (_selectedType == 'Business')
-              _buildCheckbox(
-                title: "Has Storage?",
-                value: _hasStorage,
-                onChanged: (val) => setState(() => _hasStorage = val ?? false),
-              ),
-            if (_selectedType == 'Business')
-              _buildCheckbox(
-                title: "Has Restroom?",
-                value: _hasRestroom,
-                onChanged: (val) => setState(() => _hasRestroom = val ?? false),
-              ),
-          ],
-        );
-      case 'Land':
-        return Column(
-          children: [
-            _buildTextFormField(
-              controller: _sizeController,
-              label: "Size (m²)",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildTextFormField(
-              controller: _roadAccessController,
-              label: "Road Access",
-            ),
-            _buildCheckbox(
-              title: "Is Fenced?",
-              value: _hasFence,
-              onChanged: (val) => setState(() => _hasFence = val ?? false),
-            ),
-          ],
-        );
-      case 'Hall':
-        return Column(
-          children: [
-            _buildTextFormField(
-              controller: _seatingCapacityController,
-              label: "Seating Capacity",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            _buildCheckbox(
-              title: "Has Stage/Podium?",
-              value: _hasStage,
-              onChanged: (val) => setState(() => _hasStage = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Air Conditioning?",
-              value: _hasAirConditioning,
-              onChanged: (val) =>
-                  setState(() => _hasAirConditioning = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val ?? false),
-            ),
-          ],
-        );
-      case 'Mall':
-      case 'Building':
-        return Column(
-          children: [
-            _buildTextFormField(
-              controller: _floorCountController,
-              label: "Number of Floors",
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 16),
-            if (_selectedType == 'Mall')
-              _buildTextFormField(
-                controller: _shopCountController,
-                label: "Number of Shops",
-                keyboardType: TextInputType.number,
-              ),
-            if (_selectedType == 'Mall') const SizedBox(height: 16),
-            _buildCheckbox(
-              title: "Has Elevators?",
-              value: _hasElevators,
-              onChanged: (val) => setState(() => _hasElevators = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Parking?",
-              value: _hasParking,
-              onChanged: (val) => setState(() => _hasParking = val ?? false),
-            ),
-            _buildCheckbox(
-              title: "Has Security?",
-              value: _hasSecurity,
-              onChanged: (val) => setState(() => _hasSecurity = val ?? false),
-            ),
-            if (_selectedType == 'Mall')
-              _buildCheckbox(
-                title: "Has Food Court?",
-                value: _hasFoodCourt,
-                onChanged: (val) =>
-                    setState(() => _hasFoodCourt = val ?? false),
-              ),
-          ],
-        );
-      default:
-        return const SizedBox.shrink();
-    }
-  }
-
-  Widget _buildTextFormField({
-    required TextEditingController controller,
-    required String label,
-    TextInputType keyboardType = TextInputType.text,
-    int maxLines = 1,
-  }) {
-    return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      maxLines: maxLines,
-      decoration: InputDecoration(
-        labelText: label,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      validator: (value) =>
-          (value == null || value.isEmpty) ? 'Please enter a $label' : null,
+  Widget _buildModernActionBtn(
+      String label, IconData icon, Color color, VoidCallback onTap,
+      {bool isLocked = false}) {
+    return ElevatedButton.icon(
+      onPressed: onTap,
+      icon: Icon(isLocked ? Icons.lock_rounded : icon, size: 18),
+      label: Text(label,
+          style: GoogleFonts.plusJakartaSans(
+              fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 0.5)),
+      style: ElevatedButton.styleFrom(
+          backgroundColor: isLocked ? Colors.grey[300] : color,
+          foregroundColor: isLocked ? Colors.grey[600] : Colors.white,
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          elevation: isLocked ? 0 : 4,
+          shadowColor: color.withOpacity(0.4),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
     );
   }
 
-  Widget _buildCheckbox({
-    required String title,
-    required bool value,
-    required ValueChanged<bool?> onChanged,
-  }) {
-    return CheckboxListTile(
-      title: Text(title),
-      value: value,
-      onChanged: onChanged,
-      activeColor: Theme.of(context).primaryColor,
-      controlAffinity: ListTileControlAffinity.leading,
-      contentPadding: EdgeInsets.zero,
-    );
-  }
-
-  Widget _buildImagePreviews() {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-      ),
-      itemCount: _existingImageUrls.length + _newlySelectedImages.length,
-      itemBuilder: (context, index) {
-        Widget imageWidget;
-        VoidCallback onRemove;
-        if (index < _existingImageUrls.length) {
-          final imageUrl = _existingImageUrls[index];
-          imageWidget = CachedNetworkImage(
-            imageUrl: imageUrl,
-            fit: BoxFit.cover,
-            placeholder: (context, url) =>
-                const Center(child: CircularProgressIndicator()),
-            errorWidget: (context, url, error) => const Icon(Icons.error),
-          );
-          onRemove = () {
-            setState(() {
-              _imagesToRemove.add(imageUrl);
-              _existingImageUrls.removeAt(index);
-            });
-          };
-        } else {
-          final imageIndex = index - _existingImageUrls.length;
-          final imageFile = _newlySelectedImages[imageIndex];
-          imageWidget = Image.file(File(imageFile.path), fit: BoxFit.cover);
-          onRemove = () {
-            setState(() {
-              _newlySelectedImages.removeAt(imageIndex);
-            });
-          };
-        }
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: imageWidget,
-              ),
-            ),
-            Positioned(
-              top: 4,
-              right: 4,
-              child: GestureDetector(
-                onTap: onRemove,
-                child: Container(
-                  decoration: const BoxDecoration(
-                    color: Colors.black54,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.close, color: Colors.white, size: 18),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-//##############################################################################
-//--- SECTION 5: EDIT PROFILE SCREEN ---
-//##############################################################################
-
-class EditAgentProfileScreen extends StatefulWidget {
-  final Map<String, dynamic> agentData;
-  const EditAgentProfileScreen({super.key, required this.agentData});
-
-  @override
-  State<EditAgentProfileScreen> createState() => _EditAgentProfileScreenState();
-}
-
-class _EditAgentProfileScreenState extends State<EditAgentProfileScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _nameController = TextEditingController();
-  final _emailController = TextEditingController();
-  final _phoneController = TextEditingController();
-  final _locationController = TextEditingController();
-  final _addressController = TextEditingController();
-  final _descriptionController = TextEditingController();
-
-  XFile? _pickedImageFile;
-  String? _existingPhotoUrl;
-  bool _isSaving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameController.text = widget.agentData['displayName'] ?? '';
-    _emailController.text = widget.agentData['email'] ?? '';
-    _phoneController.text = widget.agentData['phoneNumber'] ?? '';
-    _locationController.text = widget.agentData['location'] ?? '';
-    _addressController.text = widget.agentData['address'] ?? '';
-    _descriptionController.text = widget.agentData['description'] ?? '';
-    _existingPhotoUrl = widget.agentData['photoURL'];
-  }
-
-  Future<void> _pickImage() async {
-    final XFile? image = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 80,
-    );
-    if (image != null) {
-      setState(() => _pickedImageFile = image);
-    }
-  }
-
-  Future<void> _saveProfile() async {
-    if (!_formKey.currentState!.validate()) return;
-    setState(() => _isSaving = true);
-
-    try {
-      final user = FirebaseAuth.instance.currentUser!;
-      String? newPhotoUrl = _existingPhotoUrl;
-
-      if (_pickedImageFile != null) {
-        final ref = FirebaseStorage.instance
-            .ref()
-            .child('agent_profile_pictures')
-            .child('${user.uid}.jpg');
-        await ref.putFile(File(_pickedImageFile!.path));
-        newPhotoUrl = await ref.getDownloadURL();
-      }
-
-      final updatedData = {
-        'displayName': _nameController.text.trim(),
-        'email': _emailController.text.trim(),
-        'phoneNumber': _phoneController.text.trim(),
-        'location': _locationController.text.trim(),
-        'address': _addressController.text.trim(),
-        'description': _descriptionController.text.trim(),
-        'photoURL': newPhotoUrl,
-      };
-
-      await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(user.uid)
-          .set(updatedData, SetOptions(merge: true));
-
-      if (user.displayName != _nameController.text.trim()) {
-        await user.updateDisplayName(_nameController.text.trim());
-      }
-      if (user.photoURL != newPhotoUrl && newPhotoUrl != null) {
-        await user.updatePhotoURL(newPhotoUrl);
-      }
-
-      _showSnackBar('Akoonkaaga waa la cusbooneysiiyay!', isError: false);
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      _showSnackBar('Cillad ayaa dhacday: $e', isError: true);
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  void _showSnackBar(String message, {required bool isError}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.redAccent : Colors.green,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: theme.colorScheme.background,
-      appBar: AppBar(
-        title: Text(
-          "Waxka Bedel Akoonka",
-          style: GoogleFonts.poppins(
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
-        backgroundColor: theme.primaryColor,
-        actions: [
-          if (_isSaving)
-            const Padding(
-              padding: EdgeInsets.only(right: 16.0),
-              child: Center(
-                child: CircularProgressIndicator(color: Colors.white),
-              ),
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.save_outlined),
-              onPressed: _saveProfile,
-            ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Stack(
-                children: [
-                  CircleAvatar(
-                    radius: 70,
-                    backgroundColor: Colors.grey.shade300,
-                    backgroundImage: _pickedImageFile != null
-                        ? FileImage(File(_pickedImageFile!.path))
-                              as ImageProvider
-                        : (_existingPhotoUrl != null
-                              ? NetworkImage(_existingPhotoUrl!)
-                              : null),
-                    child: _pickedImageFile == null && _existingPhotoUrl == null
-                        ? const Icon(Icons.person, size: 70, color: Colors.grey)
-                        : null,
-                  ),
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    child: CircleAvatar(
-                      backgroundColor: theme.primaryColor,
-                      child: IconButton(
-                        icon: const Icon(Icons.camera_alt, color: Colors.white),
-                        onPressed: _pickImage,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 32),
-              _buildTextFormField(
-                controller: _nameController,
-                label: "Magaca Oo Dhamaystiran",
-                icon: Icons.person_outline,
-                validator: (v) => v!.isEmpty ? 'Fadlan gali magacaaga' : null,
-              ),
-              const SizedBox(height: 20),
-              _buildTextFormField(
-                controller: _emailController,
-                label: "Email",
-                icon: Icons.email_outlined,
-                keyboardType: TextInputType.emailAddress,
-                validator: (v) => v!.isEmpty ? 'Fadlan gali emailkaaga' : null,
-              ),
-              const SizedBox(height: 20),
-              _buildTextFormField(
-                controller: _phoneController,
-                label: "Telefoon",
-                icon: Icons.phone_outlined,
-                keyboardType: TextInputType.phone,
-              ),
-              const SizedBox(height: 20),
-              _buildTextFormField(
-                controller: _locationController,
-                label: "Goobta (Tusaale: Hargeisa, Somaliland)",
-                icon: Icons.location_on_outlined,
-              ),
-              const SizedBox(height: 20),
-              _buildTextFormField(
-                controller: _addressController,
-                label: "Ciwaanka",
-                icon: Icons.home_work_outlined,
-              ),
-              const SizedBox(height: 20),
-              _buildTextFormField(
-                controller: _descriptionController,
-                label: "Sharaxaad Kooban (ugu badnaan 400 xaraf)",
-                icon: Icons.description_outlined,
-                maxLines: 4,
-                maxLength: 400,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTextFormField({
-    required TextEditingController controller,
-    required String label,
-    IconData? icon,
-    TextInputType keyboardType = TextInputType.text,
-    int? maxLines = 1,
-    int? maxLength,
-    String? Function(String?)? validator,
-  }) {
-    final theme = Theme.of(context);
-    return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      maxLines: maxLines,
-      maxLength: maxLength,
-      decoration: InputDecoration(
-        labelText: label,
-        prefixIcon: icon != null ? Icon(icon, color: theme.primaryColor) : null,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: theme.primaryColor, width: 2),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey.shade400),
-        ),
-      ),
-      validator: validator,
-    );
-  }
+  Widget _buildEmptyState(String t, String s) => Center(
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Icon(Icons.chat_bubble_outline, size: 48, color: Colors.grey),
+        const SizedBox(height: 16),
+        Text(t, style: const TextStyle(fontWeight: FontWeight.bold)),
+        Text(s, style: const TextStyle(color: Colors.grey))
+      ]));
 }

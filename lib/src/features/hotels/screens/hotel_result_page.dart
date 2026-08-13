@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:guriup/src/features/hotels/listing_card.dart';
+import 'package:guriup/src/features/hotels/models/hotel_card.dart';
 import 'package:guriup/src/features/hotels/models/hotel_model.dart';
 import 'package:guriup/src/features/hotels/model/latest_hotel_card.dart';
 
@@ -52,11 +53,7 @@ class HotelResultPage extends StatelessWidget {
               itemCount: hotels.length,
               itemBuilder: (context, index) {
                 final hotel = hotels[index];
-                // Using your LatestHotelCard to display each result
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 20.0),
-                  child: ListingCard.fromHotel(hotel: hotel),
-                );
+                return LatestHotelCard(hotel: hotel);
               },
             ),
     );

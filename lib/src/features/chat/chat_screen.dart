@@ -1,311 +1,470 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/core/language_provider.dart';
+import 'package:intl/intl.dart';
 
-/// A screen for direct messaging between two users regarding a specific property.
-///
-/// This screen handles displaying a real-time message stream and provides an
-/// input field for sending new messages. It's designed to be robust, with
-/// visual feedback for sending states and proper error handling.
 class ChatScreen extends StatefulWidget {
-  /// A unique identifier for the chat session. Can be pre-generated or derived.
   final String chatId;
-
-  /// The Firestore document ID of the user receiving the messages.
   final String recipientId;
-
-  /// The display name of the recipient, shown in the AppBar.
   final String recipientName;
+  final String? hotelId;
 
-  //############################################################################
-  //--- THIS IS THE UPDATED AND CLEANED-UP CONSTRUCTOR ---
-  //############################################################################
   const ChatScreen({
     super.key,
     required this.chatId,
     required this.recipientId,
     required this.recipientName,
+    this.hotelId,
   });
-  //############################################################################
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  final _messageController = TextEditingController();
-  final _firestore = FirebaseFirestore.instance;
-  final _auth = FirebaseAuth.instance;
+  final TextEditingController _messageController = TextEditingController();
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseAuth _auth = FirebaseAuth.instance;
 
-  /// A state variable to track the sending process and update the UI accordingly.
-  bool _isSending = false;
+  // --- STATE VARIABLES ---
+  String _userPlan = 'free';
+  String _userRole = 'user'; // Default to guest
+  bool _recipientIsPro = false; // For safety banner logic
+  bool _isLoadingStatus = true;
+  bool _isAuthorized = false; // Security check for guessable Chat IDs
 
-  /// Sends a new message to Firestore.
-  ///
-  /// This function performs several key actions:
-  /// 1. Validates that the message is not empty.
-  /// 2. Sets `_isSending` to true to show a loading indicator in the UI.
-  /// 3. Clears the text field for a smooth user experience.
-  /// 4. Adds the new message to the `messages` subcollection within the chat document.
-  /// 5. Updates the top-level chat document with the latest message details for previews.
-  /// 6. **Crucially, increments the `unreadCount` for the recipient**, which powers the
-  ///    "unread" badge in the agent's inbox.
-  /// 7. Handles potential errors gracefully with a SnackBar and restores the message text.
-  /// 8. Ensures the loading indicator is always turned off after the attempt.
-  void _sendMessage() async {
-    if (_messageController.text.trim().isEmpty || _isSending) return;
+  // Constants
+  int _messageLimit = 30; // Initial pagination limit
+  int _lastLimitUpdate = 0; // Lock to prevent infinite read loops
+  final ScrollController _scrollController = ScrollController();
 
-    final messageText = _messageController.text.trim();
-    final currentUser = _auth.currentUser;
+  @override
+  void initState() {
+    super.initState();
 
-    if (currentUser == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('You must be logged in to send messages.')));
-      return;
-    }
+    // Listen for scroll to load older messages smoothly
+    _scrollController.addListener(() {
+      if (_scrollController.position.pixels >=
+          _scrollController.position.maxScrollExtent - 50) {
+        if (DateTime.now().millisecondsSinceEpoch - _lastLimitUpdate > 1000) {
+          setState(() {
+            _messageLimit += 30;
+            _lastLimitUpdate = DateTime.now().millisecondsSinceEpoch;
+          });
+        }
+      }
+    });
 
-    // Update UI immediately to show loading state
-    if (mounted) {
-      setState(() {
-        _isSending = true;
-      });
-    }
+    _fetchStatuses();
+    _markMessagesAsRead();
+  }
 
-    _messageController.clear();
-    FocusScope.of(context).unfocus();
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _messageController.dispose();
+    super.dispose();
+  }
+
+  // --- 1. UPDATED STATUS FETCH: Check both Sender and Recipient ---
+  Future<void> _fetchStatuses() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
 
     try {
-      final messagePayload = {
-        'text': messageText,
-        'senderId': currentUser.uid,
-        'timestamp': FieldValue.serverTimestamp(),
+      // VERIFY USER BELONGS TO THIS CHAT (Stops ID Guessing)
+      final chatDoc = await _firestore
+          .collection('chats')
+          .doc(widget.chatId)
+          .get();
+      bool authorized = false;
+
+      if (chatDoc.exists) {
+        List participants = chatDoc.data()?['participants'] ?? [];
+        if (participants.contains(user.uid)) {
+          authorized = true;
+        }
+      } else {
+        // If chat doesn't exist yet, it's a brand new chat they are initiating
+        authorized = true;
+      }
+
+      // Fetch Sender (Current User) Data
+      final senderDoc = await _firestore
+          .collection('users')
+          .doc(user.uid)
+          .get();
+      // Fetch Recipient Data
+      final recipientDoc = await _firestore
+          .collection('users')
+          .doc(widget.recipientId)
+          .get();
+
+      if (mounted) {
+        setState(() {
+          _isAuthorized = authorized;
+          if (senderDoc.exists) {
+            _userPlan = senderDoc.data()?['planTier'] ?? 'free';
+            _userRole = senderDoc.data()?['role'] ?? 'user';
+          }
+          if (recipientDoc.exists) {
+            _recipientIsPro = recipientDoc.data()?['planTier'] == 'pro';
+          }
+          _isLoadingStatus = false;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching statuses: $e");
+      if (mounted) setState(() => _isLoadingStatus = false);
+    }
+  }
+
+  void _markMessagesAsRead() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final unreadMessages = await _firestore
+        .collection('chats')
+        .doc(widget.chatId)
+        .collection('messages')
+        .where('senderId', isEqualTo: widget.recipientId)
+        .where('isRead', isEqualTo: false)
+        .get();
+
+    for (var doc in unreadMessages.docs) {
+      await doc.reference.update({'isRead': true});
+    }
+  }
+
+  // --- 2. UPDATED SEND LOGIC: Role-based limits ---
+  void _sendMessage() async {
+    final user = _auth.currentUser;
+    if (user == null || _messageController.text.trim().isEmpty) return;
+
+    // Enforce Freemium Message Limits
+    if (!_recipientIsPro &&
+        _userPlan != 'pro' &&
+        _userPlan != 'premium' &&
+        _userRole != 'admin') {
+      final chatDocs = await _firestore
+          .collection('chats')
+          .doc(widget.chatId)
+          .collection('messages')
+          .get();
+      if (chatDocs.docs.length >= 10) {
+        // Limit free chats to 10 messages
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.tr('chat_limit_reached') ??
+                  "Free chat limit reached. Upgrade to Pro for unlimited messaging.",
+            ),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+    }
+
+    final messageText = _messageController.text.trim();
+    _messageController.clear();
+
+    try {
+      final messageData = {
+        'senderId': user.uid,
+        'receiverId': widget.recipientId,
+        'message': messageText,
+        'timestamp': Timestamp.now(), // Locks message at the bottom instantly
+        'isRead': false,
       };
 
-      // 1. Add the new message to the subcollection
+      // Add message to the subcollection
       await _firestore
           .collection('chats')
           .doc(widget.chatId)
           .collection('messages')
-          .add(messagePayload);
+          .add(messageData);
 
-      // 2. Update the top-level chat document for inbox previews and unread counts
-      // Note: A Cloud Function (`onChatMessageCreated`) will also perform this logic
-      // as a reliable backend process. This client-side update provides immediate UI feedback.
-      await _firestore.collection('chats').doc(widget.chatId).set({
-        'lastMessageText': messageText,
-        'lastMessageTimestamp': FieldValue.serverTimestamp(),
-        'lastMessageSenderId': currentUser.uid,
-        // This is the key update: increment the unread counter for the *other* person.
+      // Update the main chat document for the Inbox view
+      Map<String, dynamic> updateData = {
+        'lastMessage': messageText,
+        'lastMessageTime': FieldValue.serverTimestamp(),
         'unreadCount_${widget.recipientId}': FieldValue.increment(1),
-      }, SetOptions(merge: true));
+        // Ensure participants array is present for the Admin's Inbox query
+        'participants': FieldValue.arrayUnion([user.uid, widget.recipientId]),
+      };
+
+      if (widget.hotelId != null) {
+        updateData['hotelId'] = widget.hotelId;
+        updateData['guestName'] = widget.recipientName;
+      }
+
+      // Using set with merge prevents a crash if the chat document doesn't exist yet
+      await _firestore
+          .collection('chats')
+          .doc(widget.chatId)
+          .set(updateData, SetOptions(merge: true));
     } catch (e) {
-      // If sending fails, show an error and restore the message so it's not lost.
-      if (mounted) {
-        _messageController.text = messageText;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Failed to send message. Please try again.'),
-              backgroundColor: Colors.red),
-        );
-      }
-    } finally {
-      // Always hide the loading spinner, regardless of success or failure.
-      if (mounted) {
-        setState(() {
-          _isSending = false;
-        });
-      }
+      debugPrint("Error sending message: $e");
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.recipientName),
-        backgroundColor: theme.primaryColor,
-        titleTextStyle: TextStyle(
-            color: theme.colorScheme.onPrimary,
-            fontSize: 20,
-            fontWeight: FontWeight.bold),
-        iconTheme: IconThemeData(color: theme.colorScheme.onPrimary),
-      ),
-      backgroundColor: theme.colorScheme.background,
-      body: Column(
-        children: [
-          Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: _firestore
-                  .collection('chats')
-                  .doc(widget.chatId)
-                  .collection('messages')
-                  .orderBy('timestamp', descending: true)
-                  .limit(50) // Load the last 50 messages for performance
-                  .snapshots(),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return const Center(child: Text("Error loading messages."));
-                }
-                if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                  return const Center(
-                    child: Text(
-                      'No messages yet. Say hello!',
-                      style: TextStyle(fontSize: 16, color: Colors.grey),
-                    ),
-                  );
-                }
-                final messages = snapshot.data!.docs;
-                return ListView.builder(
-                  reverse: true,
-                  padding: const EdgeInsets.all(10.0),
-                  itemCount: messages.length,
-                  itemBuilder: (context, index) {
-                    final msg = messages[index].data() as Map<String, dynamic>;
-                    final isMe = msg['senderId'] == _auth.currentUser!.uid;
-                    return _MessageBubble(text: msg['text'] ?? '', isMe: isMe);
-                  },
-                );
-              },
+    final isDark = theme.brightness == Brightness.dark;
+
+    if (_isLoadingStatus) {
+      return Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        body: Center(
+          child: CircularProgressIndicator(color: theme.primaryColor),
+        ),
+      );
+    }
+
+    // --- BLOCK UNAUTHORIZED ACCESS ---
+    if (!_isAuthorized) {
+      return Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          title: Text(
+            context.tr('access_denied') ?? "Access Denied",
+            style: GoogleFonts.poppins(
+              color: theme.textTheme.bodyLarge?.color,
+              fontWeight: FontWeight.bold,
             ),
           ),
-          _buildMessageInput(),
-        ],
-      ),
-    );
-  }
+          backgroundColor: theme.cardColor,
+          elevation: 0,
+          iconTheme: IconThemeData(color: theme.iconTheme.color),
+        ),
+        body: Center(
+          child: Text(
+            context.tr('no_permission') ??
+                "You do not have permission to view this chat.",
+            style: GoogleFonts.poppins(color: Colors.grey),
+          ),
+        ),
+      );
+    }
 
-  /// Builds the message input bar at the bottom of the screen.
-  ///
-  /// It includes the text field and a send button that transforms into a
-  /// loading indicator when a message is being sent.
-  Widget _buildMessageInput() {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(8.0),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        boxShadow: [
-          BoxShadow(
-            offset: const Offset(0, -1),
-            blurRadius: 4,
-            color: Colors.black.withOpacity(0.05),
-          )
-        ],
-      ),
-      child: SafeArea(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: TextField(
-                controller: _messageController,
-                textCapitalization: TextCapitalization.sentences,
-                autocorrect: true,
-                enableSuggestions: true,
-                minLines: 1,
-                maxLines: 5,
-                decoration: InputDecoration(
-                  hintText: 'Type a message...',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: BorderSide.none,
-                  ),
-                  fillColor: theme.colorScheme.background,
-                  filled: true,
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                ),
-                onSubmitted: (_) => _sendMessage(),
+            Text(
+              widget.recipientName,
+              style: GoogleFonts.poppins(
+                color: theme.textTheme.bodyLarge?.color,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
               ),
             ),
-            const SizedBox(width: 8),
-            // Conditionally show a spinner while sending, otherwise show the button.
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              transitionBuilder: (child, animation) =>
-                  ScaleTransition(scale: animation, child: child),
-              child: _isSending
-                  ? const Padding(
-                      key: ValueKey('loader'),
-                      padding: EdgeInsets.all(12.0),
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
-                      ),
-                    )
-                  : CircleAvatar(
-                      key: const ValueKey('button'),
-                      backgroundColor: theme.primaryColor,
-                      child: IconButton(
-                        icon: Icon(Icons.send,
-                            color: theme.colorScheme.onPrimary),
-                        onPressed: _sendMessage,
-                      ),
-                    ),
+            Text(
+              _recipientIsPro
+                  ? context.tr('verified_provider') ?? "Verified Provider"
+                  : context.tr('community_member') ?? "Community Member",
+              style: GoogleFonts.poppins(
+                color: _recipientIsPro ? theme.primaryColor : Colors.grey,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
             ),
+          ],
+        ),
+        backgroundColor: theme.cardColor,
+        elevation: 1,
+        shadowColor: Colors.black.withOpacity(0.05),
+        iconTheme: IconThemeData(color: theme.iconTheme.color),
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: StreamBuilder<QuerySnapshot>(
+                stream: _firestore
+                    .collection('chats')
+                    .doc(widget.chatId)
+                    .collection('messages')
+                    .orderBy('timestamp', descending: true)
+                    .limit(_messageLimit) // Stops massive Firebase Read Spikes
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData)
+                    return Center(
+                      child: CircularProgressIndicator(
+                        color: theme.primaryColor,
+                      ),
+                    );
+
+                  final messages = snapshot.data!.docs;
+                  return ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.all(16),
+                    reverse: true,
+                    itemCount: messages.length,
+                    itemBuilder: (context, index) {
+                      final data =
+                          messages[index].data() as Map<String, dynamic>;
+                      final bool isMe =
+                          data['senderId'] == _auth.currentUser?.uid;
+                      return _buildChatBubble(
+                        data['message'],
+                        isMe,
+                        data['timestamp'],
+                        theme,
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            _buildMessageInput(theme, isDark),
           ],
         ),
       ),
     );
   }
-}
 
-/// A widget that represents a single message bubble in the chat list.
-///
-/// It styles itself differently based on whether the message was sent by the
-/// current user (`isMe` is true) or by the recipient.
-class _MessageBubble extends StatelessWidget {
-  final String text;
-  final bool isMe;
-
-  const _MessageBubble({required this.text, required this.isMe});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
-      children: [
-        Container(
-          constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.75),
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 18),
-          margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-          decoration: BoxDecoration(
-            color: isMe
-                ? theme.primaryColor
-                : theme.colorScheme.secondaryContainer,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(24),
-              topRight: const Radius.circular(24),
-              bottomLeft:
-                  isMe ? const Radius.circular(24) : const Radius.circular(4),
-              bottomRight:
-                  isMe ? const Radius.circular(4) : const Radius.circular(24),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.07),
-                blurRadius: 5,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Text(
-            text,
-            style: TextStyle(
-                color: isMe
-                    ? theme.colorScheme.onPrimary
-                    : theme.colorScheme.onSecondaryContainer,
-                fontSize: 16),
+  Widget _buildMessageInput(ThemeData theme, bool isDark) {
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        16 + MediaQuery.of(context).padding.bottom,
+      ), // OS SafeArea Padding
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        border: Border(
+          top: BorderSide(
+            color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05),
           ),
         ),
-      ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _messageController,
+              style: GoogleFonts.poppins(
+                fontSize: 14,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+              decoration: InputDecoration(
+                hintText: context.tr('type_message') ?? "Type a message...",
+                hintStyle: GoogleFonts.poppins(color: Colors.grey[500]),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide.none,
+                ),
+                filled: true,
+                fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 12,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          GestureDetector(
+            onTap: _sendMessage,
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.primaryColor,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: theme.primaryColor.withOpacity(0.3),
+                    blurRadius: 8,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.send_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChatBubble(
+    String message,
+    bool isMe,
+    Timestamp? time,
+    ThemeData theme,
+  ) {
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Align(
+      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.75,
+        ),
+        decoration: BoxDecoration(
+          color: isMe
+              ? theme.primaryColor
+              : (isDark ? Colors.grey[800] : Colors.white),
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(20),
+            topRight: const Radius.circular(20),
+            bottomLeft: isMe
+                ? const Radius.circular(20)
+                : const Radius.circular(0),
+            bottomRight: isMe
+                ? const Radius.circular(0)
+                : const Radius.circular(20),
+          ),
+          boxShadow: [
+            if (!isDark && !isMe)
+              BoxShadow(
+                color: Colors.black.withOpacity(0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: isMe
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
+          children: [
+            Text(
+              message,
+              style: GoogleFonts.poppins(
+                color: isMe ? Colors.white : theme.textTheme.bodyLarge?.color,
+                fontSize: 14,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (time != null)
+              Text(
+                DateFormat('hh:mm a').format(time.toDate()),
+                style: GoogleFonts.poppins(
+                  color: isMe ? Colors.white70 : Colors.grey[500],
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

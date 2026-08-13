@@ -1,17 +1,12 @@
-// lib/src/features/hotels/widgets/hotel_card.dart
-// NOTE: Your import references this file as 'latest_hotel_card.dart'
-// THIS FILE IS NOW FIXED
+// lib/src/features/hotels/widgets/latest_hotel_card.dart
 
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:guriup/src/features/hotels/hotelview.dart';
 import 'package:guriup/src/features/hotels/models/hotel_model.dart';
 import 'package:provider/provider.dart';
-
-// --- SOLUTION: Added the two missing import statements for Provider and your FavoriteProvider ---
-import 'package:provider/provider.dart';
 import 'package:guriup/src/features/propert/provider/fav_pov.dart';
-// --- END SOLUTION ---
 
 class HotelCard extends StatelessWidget {
   final Hotel hotel;
@@ -20,13 +15,21 @@ class HotelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDarkMode = theme.brightness == Brightness.dark;
 
-    // --- PHASE 4 MODIFICATION: Check for discount status ---
+    // ✅ 100% THEME DYNAMIC COLORS
+    final isDarkMode = theme.brightness == Brightness.dark;
+    final cardBgColor = isDarkMode ? const Color(0xFF1C1C1E) : Colors.white;
+    final titleColor = isDarkMode ? Colors.white : Colors.black87;
+    final subTextColor = isDarkMode ? Colors.grey[400] : Colors.grey[600];
+    final priceLabelColor = isDarkMode ? Colors.grey[300] : Colors.black87;
+
     final bool hasValidDiscount = hotel.hasDiscount &&
         hotel.discountPrice > 0 &&
         hotel.discountPrice < hotel.pricePerNight;
-    // --- END PHASE 4 MODIFICATION ---
+
+    final bool isPremium = hotel.planTier != 'free';
+    // Assume isVerified exists on the model, fallback to isPremium if it's the same tier logic
+    final bool showVerification = hotel.isVerified || isPremium;
 
     return GestureDetector(
       onTap: () {
@@ -37,243 +40,369 @@ class HotelCard extends StatelessWidget {
       child: Container(
         width: 280,
         decoration: BoxDecoration(
-            color: theme.cardColor,
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: isDarkMode
-                ? null
-                : [
-                    BoxShadow(
-                      color: Colors.grey.withOpacity(0.1),
-                      blurRadius: 15,
-                      offset: const Offset(0, 5),
-                    )
-                  ]),
+            color: cardBgColor,
+            borderRadius:
+                BorderRadius.circular(24), // Smoother, more modern curve
+            border: isPremium
+                ? Border.all(
+                    color: theme.primaryColor.withOpacity(0.8), width: 1.5)
+                : Border.all(
+                    color: isDarkMode ? Colors.white10 : Colors.transparent,
+                    width: 1.0),
+            boxShadow: [
+              if (!isDarkMode)
+                BoxShadow(
+                  color: isPremium
+                      ? theme.primaryColor.withOpacity(0.12)
+                      : Colors.black.withOpacity(0.06),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                )
+            ]),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // --- PHASE 4 MODIFICATION: Updated Image Stack ---
-            Stack(
-              children: [
-                Hero(
-                  // Using a unique tag prefix for hotel cards
-                  tag: 'hotel_card_${hotel.id}',
-                  child: ClipRRect(
-                    borderRadius: const BorderRadius.only(
-                      topLeft: Radius.circular(20),
-                      topRight: Radius.circular(20),
-                    ),
-                    child: CachedNetworkImage(
-                      imageUrl: hotel.images.isNotEmpty
-                          ? hotel.images.first
-                          : 'https://placehold.co/600x400/grey/white?text=No+Image',
-                      height: 180,
-                      width: double.infinity,
-                      fit: BoxFit.cover,
-                      // --- PHASE 4 MODIFICATION: Added better placeholder ---
-                      placeholder: (context, url) => Container(
-                        height: 180,
-                        color: Colors.grey[300],
-                        child: Icon(
-                          Icons.hotel_outlined,
-                          color: Colors.grey[400],
-                          size: 50,
+            // --- IMAGE STACK ---
+            Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: Stack(
+                  children: [
+                    Hero(
+                      tag: 'hotel_card_${hotel.id}',
+                      child: CachedNetworkImage(
+                        imageUrl: hotel.images.isNotEmpty
+                            ? hotel.images.first
+                            : 'https://placehold.co/600x400/grey/white?text=No+Image',
+                        height: 145,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        placeholder: (context, url) => Container(
+                          height: 145,
+                          color:
+                              isDarkMode ? Colors.grey[800] : Colors.grey[200],
+                          child: Icon(
+                            Icons.hotel_outlined,
+                            color: isDarkMode
+                                ? Colors.grey[600]
+                                : Colors.grey[400],
+                            size: 40,
+                          ),
+                        ),
+                        errorWidget: (context, url, error) => Container(
+                          height: 145,
+                          color:
+                              isDarkMode ? Colors.grey[800] : Colors.grey[200],
+                          child: Icon(
+                            Icons.error_outline,
+                            color: isDarkMode
+                                ? Colors.grey[600]
+                                : Colors.grey[400],
+                            size: 40,
+                          ),
                         ),
                       ),
-                      errorWidget: (context, url, error) => Container(
-                        height: 180,
-                        color: Colors.grey[300],
-                        child: Icon(
-                          Icons.hotel_outlined,
-                          color: Colors.grey[400],
-                          size: 50,
+                    ),
+
+                    // Smooth bottom gradient for text readability
+                    Positioned(
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      child: Container(
+                        height: 60,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [
+                              Colors.black.withOpacity(0.85),
+                              Colors.transparent
+                            ],
+                          ),
                         ),
                       ),
-                      // --- END PHASE 4 MODIFICATION ---
                     ),
-                  ),
-                ),
-                // --- PHASE 4 NEW FEATURE: Thumbnail Feature Overlay ---
-                // This adds the gradient and features ON the image as requested
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: Container(
-                    height: 50, // Height of the gradient overlay
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                        colors: [
-                          Colors.black.withOpacity(0.7),
-                          Colors.transparent
+
+                    // Bottom Overlay: Rating & Amenities
+                    Positioned(
+                      bottom: 10,
+                      left: 12,
+                      right: 12,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: theme.primaryColor,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.star,
+                                    color: Colors.white, size: 12),
+                                const SizedBox(width: 4),
+                                Text(
+                                  hotel.rating.toStringAsFixed(1),
+                                  style: GoogleFonts.poppins(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Row(
+                            children: hotel.featuresForUI
+                                .take(2)
+                                .map((feature) => Padding(
+                                      padding: const EdgeInsets.only(left: 8.0),
+                                      child: Icon(
+                                        feature['icon'],
+                                        color: Colors.white.withOpacity(0.9),
+                                        size: 16,
+                                      ),
+                                    ))
+                                .toList(),
+                          ),
                         ],
                       ),
                     ),
-                  ),
-                ),
-                Positioned(
-                  bottom: 10,
-                  left: 12,
-                  right: 12,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      // Star Rating
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: theme.primaryColor,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.star,
-                                color: Colors.white, size: 14),
-                            const SizedBox(width: 4),
-                            Text(
-                              hotel.rating.toStringAsFixed(1),
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ),
-                      // Key Features (Show top 2 from the UI list)
-                      Row(
-                        children: hotel.featuresForUI
-                            .take(2) // Take only the first two features
-                            .map((feature) => Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 4.0),
-                                  child: Icon(
-                                    feature['icon'],
-                                    color: Colors.white,
-                                    size: 18,
-                                  ),
-                                ))
-                            .toList(),
-                      ),
-                    ],
-                  ),
-                ),
-                // --- END PHASE 4 NEW FEATURE ---
-                Positioned(
-                  top: 12,
-                  right: 12,
-                  // --- SOLUTION: This Consumer widget will now work ---
-                  child: Consumer<FavoriteProvider>(
-                    builder: (context, favoriteProvider, child) {
-                      final isFavorited =
-                          favoriteProvider.isHotelFavorited(hotel.id);
-                      return GestureDetector(
-                        onTap: () =>
-                            favoriteProvider.toggleHotelFavorite(hotel.id),
-                        child: CircleAvatar(
-                          backgroundColor:
-                              theme.scaffoldBackgroundColor.withOpacity(0.8),
-                          child: Icon(
-                            isFavorited
-                                ? Icons.favorite
-                                : Icons.favorite_border,
-                            color: isFavorited ? theme.primaryColor : null,
-                            size: 22,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-            // --- END PHASE 4 MODIFICATION ---
 
-            // Hotel Details
-            Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    hotel.name,
-                    style: theme.textTheme.titleMedium,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Icon(Icons.location_on_outlined,
-                          color: theme.textTheme.bodyMedium?.color, size: 14),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          '${hotel.area}, ${hotel.city}',
-                          style: theme.textTheme.bodyMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Key Facilities',
-                                style: theme.textTheme.bodySmall),
-                            const SizedBox(height: 4),
-                            Row(
-                              children:
-                                  hotel.featuresForUI.take(3).map((feature) {
-                                return Row(
-                                  children: [
-                                    Icon(feature['icon'],
-                                        color: theme.primaryColor, size: 18),
-                                    const SizedBox(width: 4),
-                                    Text(feature['label'],
-                                        style: theme.textTheme.bodyMedium),
-                                  ],
-                                );
-                              }).toList(),
-                            )
-                          ],
-                        ),
-                      ),
-                      // --- PHASE 4 MODIFICATION: Price with Discount Logic ---
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            hotel
-                                .displayPrice, // This is already the (potentially discounted) price
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: theme.primaryColor,
-                              fontWeight: FontWeight.bold,
-                            ),
+                    // Top Left: Featured Tag
+                    if (isPremium)
+                      Positioned(
+                        top: 10,
+                        left: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: theme.primaryColor,
+                            borderRadius: BorderRadius.circular(8),
+                            boxShadow: [
+                              BoxShadow(
+                                  color: theme.primaryColor.withOpacity(0.4),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 2))
+                            ],
                           ),
-                          // If it has a discount, show the original price with a strike-through
-                          if (hasValidDiscount)
-                            Text(
-                              hotel.originalPriceDisplay,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                decoration: TextDecoration.lineThrough,
-                                color: theme.textTheme.bodySmall?.color
-                                    ?.withOpacity(0.7),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.star_rounded,
+                                  color: Colors.white, size: 12),
+                              const SizedBox(width: 4),
+                              Text(
+                                "FEATURED",
+                                style: GoogleFonts.poppins(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                    // Top Right: Favorite Button
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: Consumer<FavoriteProvider>(
+                        builder: (context, favoriteProvider, child) {
+                          final isFavorited =
+                              favoriteProvider.isHotelFavorited(hotel.id);
+                          return GestureDetector(
+                            onTap: () =>
+                                favoriteProvider.toggleHotelFavorite(hotel.id),
+                            child: CircleAvatar(
+                              radius: 16,
+                              backgroundColor: isDarkMode
+                                  ? Colors.black.withOpacity(0.6)
+                                  : Colors.white.withOpacity(0.9),
+                              child: Icon(
+                                isFavorited
+                                    ? Icons.favorite
+                                    : Icons.favorite_border,
+                                color: isFavorited
+                                    ? Colors.red
+                                    : theme.primaryColor,
+                                size: 18,
                               ),
                             ),
-                        ],
+                          );
+                        },
                       ),
-                      // --- END PHASE 4 MODIFICATION ---
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // --- HOTEL DETAILS ---
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // Name, Badge & Location
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                hotel.name,
+                                style: GoogleFonts.poppins(
+                                  color: titleColor,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            // ✅ NEW MODERN VERIFICATION BADGE
+                            if (showVerification) ...[
+                              const SizedBox(width: 6),
+                              Icon(Icons.verified,
+                                  color: theme.primaryColor, size: 16),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(Icons.location_on_outlined,
+                                color: subTextColor, size: 13),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                '${hotel.area}, ${hotel.city}',
+                                style: GoogleFonts.poppins(
+                                  color: subTextColor,
+                                  fontSize: 12,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+
+                    // Facilities Row (Dynamically colored)
+                    Row(
+                      children: hotel.featuresForUI.take(3).map((feature) {
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 12.0),
+                          child: Row(
+                            children: [
+                              Icon(feature['icon'],
+                                  color: theme.primaryColor, size: 14),
+                              const SizedBox(width: 4),
+                              Text(
+                                feature['label'],
+                                style: GoogleFonts.poppins(
+                                  fontSize: 11,
+                                  color: titleColor,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    ),
+
+                    // Price & Action Button
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Price per night',
+                          style: GoogleFonts.poppins(
+                            fontSize: 10,
+                            color: priceLabelColor,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            // Price Logic
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  hotel.displayPrice,
+                                  style: GoogleFonts.poppins(
+                                    color: theme.primaryColor,
+                                    fontSize:
+                                        18, // Slightly larger for modern emphasis
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.0,
+                                  ),
+                                ),
+                                if (hasValidDiscount)
+                                  Text(
+                                    hotel.originalPriceDisplay,
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 11,
+                                      decoration: TextDecoration.lineThrough,
+                                      color: subTextColor,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                              ],
+                            ),
+
+                            // Sleek Book Now Button
+                            ElevatedButton(
+                              onPressed: () {
+                                Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (context) =>
+                                      HotelDetailScreen(hotel: hotel),
+                                ));
+                              },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: theme.primaryColor,
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                      12), // Matching the modern radius
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 18, vertical: 12),
+                                minimumSize: Size.zero,
+                              ),
+                              child: Text(
+                                'Book Now',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

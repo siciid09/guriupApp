@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -63,19 +64,41 @@ class SettingsPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           _SectionHeader(title: "Account"),
-          Card(
-            color: Colors.white,
-            elevation: 0,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-              title: Text(currentUser?.displayName ?? "Admin User",
-                  style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
-              subtitle: Text(currentUser?.email ?? "admin@example.com",
-                  style: GoogleFonts.poppins()),
-            ),
-          ),
+          FutureBuilder<DocumentSnapshot>(
+              future: FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(currentUser?.uid)
+                  .get(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Card(
+                      child: ListTile(title: Text("Loading profile...")));
+                }
+
+                final userData = snapshot.data?.data() as Map<String, dynamic>?;
+                final name = userData?['name'] ??
+                    currentUser?.displayName ??
+                    "Admin User";
+                final email =
+                    userData?['email'] ?? currentUser?.email ?? "No Email";
+                final role = userData?['role'] ?? "User";
+
+                return Card(
+                  color: Theme.of(context).cardColor, // Dark mode fix
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  child: ListTile(
+                    leading:
+                        const CircleAvatar(child: Icon(Icons.person_outline)),
+                    title: Text(name,
+                        style:
+                            GoogleFonts.poppins(fontWeight: FontWeight.w600)),
+                    subtitle: Text("$email • Role: $role",
+                        style: GoogleFonts.poppins()),
+                  ),
+                );
+              }),
           const SizedBox(height: 24),
           _SectionHeader(title: "Application"),
           Card(

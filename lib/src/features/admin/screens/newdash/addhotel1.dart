@@ -3,8 +3,19 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
+import 'package:guriup/src/features/admin/screens/plans.dart';
+import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+// --- IMPORTANT: Ensure this import points to the file you provided ---
+//import 'package:guriup/src/features/subscription/subscription_screen.dart';
+import 'package:provider/provider.dart';
+
+import 'subscription_provider.dart';
 
 class AddHotelPage extends StatefulWidget {
   const AddHotelPage({super.key});
@@ -17,122 +28,595 @@ class _AddHotelPageState extends State<AddHotelPage> {
   final _formKey = GlobalKey<FormState>();
   bool _isLoading = false;
 
-  // --- Controllers from _AddHotelDialog ---
+  // --- USER PLAN STATE ---
+  String _userRole = 'user'; // ✅ Track role for Admin bypass
+  DateTime? _planExpiryDate;
+  bool _isLoadingPlan = true;
+
+  // ✅ DYNAMIC GETTER: Instantly reads the current true state
+  bool get _isPro =>
+      context.read<SubscriptionProvider>().isPro || _userRole == 'admin';
+
+  // --- CONTROLLERS ---
   final _nameController = TextEditingController();
+  final _slugController = TextEditingController();
+  bool _slugManuallyEdited = false;
   final _descriptionController = TextEditingController();
+  final _roomsCountController = TextEditingController();
   final _pricePerNightController = TextEditingController();
   final _cityController = TextEditingController();
   final _areaController = TextEditingController();
   final _latController = TextEditingController();
   final _lonController = TextEditingController();
-  final _phoneController = TextEditingController();
-  final _websiteController = TextEditingController();
-  final _checkInTimeController = TextEditingController();
-  final _cancellationPolicyController = TextEditingController();
-  final _paymentMethodsController = TextEditingController();
 
-  // --- State from _AddHotelDialog ---
+  // Video Link
+  final _videoUrlController = TextEditingController();
+
+  // Contact
+  final _phoneCallController = TextEditingController();
+  final _phoneWhatsappController = TextEditingController();
+  final _phoneManagerController = TextEditingController();
+  final _websiteController = TextEditingController();
+
+  // Policies
+  final _checkInTimeController = TextEditingController();
+  final _checkOutTimeController = TextEditingController();
+  final _cancellationPolicyController = TextEditingController();
+
+  // Payment Method Input (Temporary holder for text)
+  final _paymentInputController = TextEditingController();
+
+  // --- STATE ---
   List<XFile> _selectedImages = [];
   final ImagePicker _picker = ImagePicker();
   int _starRating = 3;
-  final Map<String, bool> _amenities = {
-    'hasWifi': false,
-    'hasPool': false,
-    'hasGym': false,
-    'hasRestaurant': false,
-    'hasParking': false,
-    'hasAirConditioning': false,
-  };
-  final Map<String, String> _amenityLabels = {
-    'hasWifi': 'Free Wi-Fi',
-    'hasPool': 'Pool',
-    'hasGym': 'Gym',
-    'hasRestaurant': 'Restaurant',
-    'hasParking': 'Parking',
-    'hasAirConditioning': 'A/C',
+  String _selectedHotelType = 'Hotel';
+  LatLng? _pickedLocation;
+
+  // Payment Tags List
+  final List<String> _paymentMethods = [];
+
+  // --- AMENITIES STATE ---
+  final Map<String, bool> _selectedAmenities = {};
+
+  // --- DATA LISTS ---
+  final List<String> _hotelTypes = [
+    'Hotel',
+    'Luxury Hotel',
+    'Boutique Hotel',
+    'Business Hotel',
+    'City Hotel',
+    'Airport Hotel',
+    'Resort',
+    'All-Inclusive Resort',
+    'Lodge',
+    'Safari Lodge',
+    'Eco Lodge',
+    'Motel',
+    'Inn',
+    'Hostel',
+    'Capsule Hotel',
+    'Bed & Breakfast',
+    'Extended Stay Hotel'
+  ];
+
+  final Map<String, List<String>> _amenitiesCategories = {
+    'Connectivity': [
+      'Free Wi-Fi (Public Areas)',
+      'Paid Wi-Fi',
+      'Business Internet'
+    ],
+    'Food & Beverage': [
+      'Restaurant',
+      'Multiple Restaurants',
+      'Bar / Lounge',
+      'Pool Bar',
+      'Coffee Shop / Café',
+      'Breakfast Service',
+      'Free Breakfast',
+      'Buffet Breakfast',
+      'Halal Food Available',
+      'Room Service',
+      'Catering Service'
+    ],
+    'Leisure & Wellness': [
+      'Outdoor Swimming Pool',
+      'Indoor Swimming Pool',
+      'Kids Pool',
+      'Spa & Wellness Center',
+      'Sauna',
+      'Steam Room',
+      'Hot Tub / Jacuzzi',
+      'Massage Service',
+      'Beauty Salon'
+    ],
+    'Fitness & Sports': [
+      'Fitness Center / Gym',
+      'Yoga / Fitness Classes',
+      'Tennis Court',
+      'Football Field',
+      'Basketball Court',
+      'Golf Course',
+      'Games Room'
+    ],
+    'Family Facilities': [
+      'Family-Friendly Property',
+      'Kids Club',
+      'Playground',
+      'Babysitting / Childcare',
+      'Child-Safe Facilities'
+    ],
+    'Business & Events': [
+      'Business Center',
+      'Meeting Rooms',
+      'Conference Hall',
+      'Banquet Hall',
+      'Event / Wedding Facilities',
+      'Co-Working Space'
+    ],
+    'Transport & Parking': [
+      'Free Parking',
+      'Paid Parking',
+      'Private Parking',
+      'Valet Parking',
+      'Airport Shuttle',
+      'Airport Pickup & Drop-off',
+      'Shuttle Service',
+      'Car Rental',
+      'Taxi Service'
+    ],
+    'Guest Services': [
+      '24-Hour Front Desk',
+      'Concierge',
+      'Tour Desk',
+      'Luggage Storage',
+      'Currency Exchange',
+      'ATM on Site',
+      'Wake-Up Service',
+      'Express Check-In',
+      'Express Check-Out'
+    ],
+    'Housekeeping': [
+      'Daily Housekeeping',
+      'Laundry Service',
+      'Dry Cleaning',
+      'Ironing Service'
+    ],
+    'Safety & Security': [
+      '24-Hour Security',
+      'CCTV in Public Areas',
+      'Fire Safety System',
+      'Emergency Exits',
+      'Key Card Access',
+      'Safe / Safety Deposit'
+    ],
+    'Accessibility': [
+      'Wheelchair Accessible',
+      'Elevator / Lift',
+      'Accessible Public Areas',
+      'Accessible Parking'
+    ],
+    'Pets': ['Pets Allowed', 'Pet-Friendly Property'],
+    'Outdoor': [
+      'Garden',
+      'Terrace',
+      'Sun Terrace',
+      'Outdoor Seating Area',
+      'Beachfront Property',
+      'Private Beach Area'
+    ],
+    'Cultural / Regional': [
+      'Prayer Room',
+      'Qibla Direction',
+      'Halal-Certified Property',
+      'Family-Only Areas'
+    ],
+    'Premium Services': [
+      'Executive Lounge',
+      'VIP Services',
+      'Butler Service',
+      'Limousine Service'
+    ],
   };
 
   @override
+  void initState() {
+    super.initState();
+    _fetchUserPlan();
+    _nameController.addListener(_onNameChanged);
+  }
+
+  void _onNameChanged() {
+    if (!_slugManuallyEdited) {
+      String autoSlug = _nameController.text
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'),
+              '-') // Replace spaces/special chars with hyphens
+          .replaceAll(
+              RegExp(r'^-+|-+$'), ''); // Remove leading/trailing hyphens
+      _slugController.text = autoSlug;
+    }
+  }
+
+  @override
   void dispose() {
-    _nameController.dispose();
-    _descriptionController.dispose();
-    // ... dispose all other controllers ...
+    _nameController.removeListener(_onNameChanged);
+    _slugController.dispose();
     super.dispose();
   }
 
+  Future<void> _fetchUserPlan() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      try {
+        var doc = await FirebaseFirestore.instance
+            .collection('hotels')
+            .doc(user.uid)
+            .get();
+        if (!doc.exists) {
+          doc = await FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .get();
+        }
+
+        if (doc.exists) {
+          setState(() {
+            _userRole = doc.data()?['role'] ?? doc.data()?['type'] ?? 'user';
+            _planExpiryDate =
+                (doc.data()?['planExpiryDate'] as Timestamp?)?.toDate();
+          });
+        }
+      } catch (e) {
+        debugPrint("Error fetching plan: $e");
+      }
+    }
+    setState(() => _isLoadingPlan = false);
+  }
+
+  // --- ACTIONS ---
+
+  void _addPaymentMethod() {
+    final text = _paymentInputController.text.trim();
+    if (text.isNotEmpty && !_paymentMethods.contains(text)) {
+      setState(() {
+        _paymentMethods.add(text);
+        _paymentInputController.clear();
+      });
+    }
+  }
+
+  void _removePaymentMethod(String method) {
+    setState(() {
+      _paymentMethods.remove(method);
+    });
+  }
+
+  // --- MODERN MARKETING POPUP ---
+  void _showModernUpgradeDialog(String featureName) {
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        backgroundColor: Colors.transparent, // For custom container
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF1E1E1E), Color(0xFF2C2C2C)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.amber.withOpacity(0.5), width: 1),
+            boxShadow: [
+              BoxShadow(
+                  color: Colors.black.withOpacity(0.5),
+                  blurRadius: 20,
+                  offset: const Offset(0, 10))
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withOpacity(0.2),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.workspace_premium,
+                    color: Colors.amber, size: 40),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                "UNLOCK $featureName",
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                    letterSpacing: 1.2),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                "This feature is exclusive to Hotel Premium partners. Upgrade now to get full access and 5x more bookings.",
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                    fontSize: 14, color: Colors.grey[400], height: 1.5),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.amber,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    elevation: 0,
+                  ),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    // --- KEY FIX: Pass initialIsHotel: true to jump to Hotel Tab ---
+                    Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const SubscriptionScreen(
+                                initialIsHotel: true)));
+                  },
+                  child: Text(
+                    "UPGRADE TO PREMIUM",
+                    style: GoogleFonts.poppins(
+                        fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text("Maybe Later",
+                    style: GoogleFonts.poppins(color: Colors.grey)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickImages() async {
+    // ✅ Uses Global SubscriptionProvider to prevent hacking
+    final subProvider =
+        Provider.of<SubscriptionProvider>(context, listen: false);
+    int maxAllowed =
+        _userRole == 'admin' ? 50 : subProvider.limits.maxImagesPerListing;
+    int remainingSlots = maxAllowed - _selectedImages.length;
+
+    if (remainingSlots <= 0) {
+      _showModernUpgradeDialog("$maxAllowed PHOTO LIMIT REACHED");
+      return;
+    }
+
     final List<XFile> pickedFiles =
         await _picker.pickMultiImage(imageQuality: 85);
+
     if (pickedFiles.isNotEmpty) {
-      setState(() => _selectedImages.addAll(pickedFiles));
+      setState(() {
+        if (_selectedImages.length + pickedFiles.length <= maxAllowed) {
+          _selectedImages.addAll(pickedFiles);
+        } else {
+          _selectedImages.addAll(pickedFiles.take(remainingSlots));
+        }
+      });
     }
   }
 
   Future<void> _pickLocationOnMap() async {
+    // FREEMIUM ALLOWED: Free users can pick, but it warns them in the UI.
+
     final pickedLocation = await Navigator.of(context).push<LatLng>(
       MaterialPageRoute(builder: (ctx) => const _MapPickerScreen()),
     );
     if (pickedLocation == null) return;
     setState(() {
+      _pickedLocation = pickedLocation;
       _latController.text = pickedLocation.latitude.toStringAsFixed(6);
       _lonController.text = pickedLocation.longitude.toStringAsFixed(6);
     });
   }
 
+  // ✅ FIX: Check plan limits before allowing a new hotel upload
+  Future<bool> _checkListingLimit() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return false;
+
+    // Admin bypass
+    if (_userRole == 'admin') return true;
+
+    final subProvider =
+        Provider.of<SubscriptionProvider>(context, listen: false);
+    final limits = subProvider.limits;
+
+    try {
+      final existingHotels = await FirebaseFirestore.instance
+          .collection('hotels')
+          .where('hotelAdminId', isEqualTo: uid)
+          .count()
+          .get();
+
+      final currentCount = existingHotels.count ?? 0;
+
+      if (currentCount >= limits.maxActiveListings) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                'Hotel limit reached (${limits.maxActiveListings} max for your plan). Upgrade to add more.'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 4),
+          ));
+        }
+        return false;
+      }
+      return true;
+    } catch (e) {
+      debugPrint("Limit check error: $e");
+      return false; // Fail safe
+    }
+  }
+
   Future<void> _addHotel() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_selectedImages.isEmpty) {
+
+    // ✅ FIX: The image empty check was removed to make it optional.
+
+    if (_paymentMethods.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text("Please add at least one hotel photo."),
+          content: Text("Please add at least one payment method."),
           backgroundColor: Colors.red));
       return;
     }
 
+    // ✅ ENFORCE ACTIVE LISTING LIMIT BEFORE UPLOADING
     setState(() => _isLoading = true);
+    if (!await _checkListingLimit()) {
+      setState(() => _isLoading = false);
+      return;
+    }
 
     try {
-      final hotelRef = FirebaseFirestore.instance.collection('hotels').doc();
-      List<String> imageUrls = [];
-      for (var imageFile in _selectedImages) {
-        final storageRef = FirebaseStorage.instance
-            .ref()
-            .child('hotel_images')
-            .child(hotelRef.id)
-            .child('${DateTime.now().toIso8601String()}_${imageFile.name}');
-        await storageRef.putFile(File(imageFile.path));
-        final url = await storageRef.getDownloadURL();
-        imageUrls.add(url);
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) throw Exception("User not logged in");
+
+      // --- 1. ROLE AND PERMISSION LOGIC ---
+      final userDocRef =
+          FirebaseFirestore.instance.collection('users').doc(user.uid);
+      final userSnapshot = await userDocRef.get();
+      final userData = userSnapshot.data() ?? {};
+      final String role = userData['role'] ?? 'user';
+
+      // Logic Rule: Agent check
+      if (role == 'reagent') {
+        throw Exception("agents are not allowed to assign or own hotels.");
       }
 
-      final latitude = double.tryParse(_latController.text.trim()) ?? 0.0;
-      final longitude = double.tryParse(_lonController.text.trim()) ?? 0.0;
-      final GeoPoint coordinates = GeoPoint(latitude, longitude);
+      // Logic Rule: HoAdmin check (already assigned?)
+      if (role == 'hoadmin') {
+        if (userData['managedHotelId'] != null) {
+          throw Exception(
+              "You are already assigned to a hotel. You cannot create another.");
+        }
+      }
+
+      final hotelRef = FirebaseFirestore.instance.collection('hotels').doc();
+
+      // --- 2. UPLOAD IMAGES (Optimized Parallel Upload) ---
+      final List<String> imageUrls = await Future.wait(
+        _selectedImages.map((imageFile) async {
+          final storageRef = FirebaseStorage.instance
+              .ref()
+              .child('hotel_images')
+              .child(hotelRef.id)
+              .child('${DateTime.now().toIso8601String()}_${imageFile.name}');
+
+          // ✅ WEB-SAFE FIX: Use readAsBytes instead of dart:io File
+          await storageRef.putData(await imageFile.readAsBytes());
+          // Return URL to the Future.wait list
+          return await storageRef.getDownloadURL();
+        }),
+      );
+
+      // --- 3. PREPARE COORDINATES (✅ UNLOCKED FOR EVERYONE) ---
+      final GeoPoint? coordinates = (_pickedLocation != null)
+          ? GeoPoint(_pickedLocation!.latitude, _pickedLocation!.longitude)
+          : null;
+
+      // --- 4. FILTER AMENITIES ---
+      final Map<String, bool> savedAmenities = Map.from(_selectedAmenities)
+        ..removeWhere((key, value) => value == false);
+
+      // --- 5. DETERMINE OWNER ID (Based on Role Logic) ---
+      // If Admin: No owner assigned (null).
+      // If HoAdmin or User: Assigned to themselves.
+      final String? assignedOwnerId = (role == 'admin') ? null : user.uid;
+
+      // --- 6. SAVE HOTEL ---
+      if (!mounted) return;
+      // ✅ Grab truth from the Global Provider
+      final subProvider =
+          Provider.of<SubscriptionProvider>(context, listen: false);
 
       await hotelRef.set({
         'name': _nameController.text.trim(),
+        'slug': _slugController.text.trim().toLowerCase(),
+        'type': _selectedHotelType,
         'description': _descriptionController.text.trim(),
         'pricePerNight':
             int.tryParse(_pricePerNightController.text.trim()) ?? 0,
+        'roomsCount': int.tryParse(_roomsCountController.text.trim()) ?? 0,
         'rating': _starRating.toDouble(),
         'images': imageUrls,
+        'videoUrl': _isPro ? _videoUrlController.text.trim() : null,
+        'hasVideo': _isPro &&
+            _videoUrlController.text.trim().isNotEmpty, // ✅ For Reels filter
         'featured': false,
+        // ✅ SECURE PLAN SAVE: Reads directly from central state
+        'planTier': context.read<SubscriptionProvider>().currentTier.name,
+        'planExpiryDate': _planExpiryDate,
+        'isPro': _isPro,
+        'isVerified': subProvider.limits.hasVerifiedBadge,
         'createdAt': Timestamp.now(),
+
+        // Ownership Logic Fields
+        'ownerId': assignedOwnerId,
+        'hotelAdminId': assignedOwnerId,
+
+        // ✅ UNLOCKED MAP DATA
         'location': {
           'city': _cityController.text.trim(),
           'area': _areaController.text.trim(),
           'coordinates': coordinates,
+          'latDisplay': _latController.text,
+          'lngDisplay': _lonController.text,
         },
-        'amenities': _amenities,
+
+        'amenities': _isPro ? savedAmenities : {},
+
         'contact': {
-          'phone': _phoneController.text.trim(),
+          'phoneCall': _phoneCallController.text.trim(),
+          'phoneWhatsapp': _phoneWhatsappController.text.trim(),
+          'phoneManager': _phoneManagerController.text.trim(),
           'website': _websiteController.text.trim(),
         },
+
         'policies': {
           'checkInTime': _checkInTimeController.text.trim(),
+          'checkOutTime': _checkOutTimeController.text.trim(),
           'cancellation': _cancellationPolicyController.text.trim(),
+          'paymentMethods': _paymentMethods.join(', '),
+          'paymentMethodsList': _paymentMethods,
         },
-        'paymentMethods': _paymentMethodsController.text.trim(),
       });
+
+      // --- 7. UPDATE USER PROFILE (Logic Based) ---
+      // If user is Admin: Do nothing to their profile.
+      // If user is Agent: (Caught above).
+      // If user is HoAdmin or Normal User: Assign hotel.
+
+      if (role != 'admin') {
+        Map<String, dynamic> userUpdates = {
+          'managedHotelId': hotelRef.id,
+          'isHotelOwner': true,
+        };
+
+        // Promote normal user to 'hoadmin'
+        if (role != 'hoadmin') {
+          userUpdates['role'] = 'hoadmin';
+        }
+
+        await userDocRef.update(userUpdates);
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -142,9 +626,8 @@ class _AddHotelPageState extends State<AddHotelPage> {
       }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text("Failed to add hotel: $e"),
-        backgroundColor: Colors.red,
-      ));
+          content: Text("Failed to add hotel: $e"),
+          backgroundColor: Colors.red));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -152,192 +635,550 @@ class _AddHotelPageState extends State<AddHotelPage> {
 
   @override
   Widget build(BuildContext context) {
+    context.watch<SubscriptionProvider>(); // ✅ SYNC UI GLOBALLY
+
     return Scaffold(
+      backgroundColor: Colors.grey[50],
       appBar: AppBar(
-        title: const Text("🏨 Add New Hotel"),
+        title: Text("List Your Hotel",
+            style: GoogleFonts.poppins(
+                fontWeight: FontWeight.w600, color: Colors.black)),
+        backgroundColor: Colors.white,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.black),
       ),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16.0),
-          children: [
-            TextFormField(
-                controller: _nameController,
-                decoration: const InputDecoration(labelText: "Hotel Name"),
-                validator: (v) => v!.isEmpty ? "Required" : null),
-            TextFormField(
-                controller: _pricePerNightController,
-                decoration: const InputDecoration(
-                    labelText: "Price Per Night (\$)", prefixText: "\$"),
-                keyboardType: TextInputType.number,
-                validator: (v) => v!.isEmpty ? "Required" : null),
-            TextFormField(
-                controller: _cityController,
-                decoration: const InputDecoration(labelText: "City"),
-                validator: (v) => v!.isEmpty ? "Required" : null),
-            TextFormField(
-                controller: _areaController,
-                decoration:
-                    const InputDecoration(labelText: "Area (e.g., Downtown)"),
-                validator: (v) => v!.isEmpty ? "Required" : null),
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                    child: TextFormField(
-                        controller: _latController,
-                        decoration:
-                            const InputDecoration(labelText: "Latitude"),
-                        keyboardType: TextInputType.number)),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: TextFormField(
-                        controller: _lonController,
-                        decoration:
-                            const InputDecoration(labelText: "Longitude"),
-                        keyboardType: TextInputType.number)),
-                const SizedBox(width: 8),
-                IconButton(
-                    icon: Icon(Icons.map_rounded,
-                        color: Theme.of(context).primaryColor),
-                    tooltip: 'Pick on Map',
-                    onPressed: _pickLocationOnMap)
-              ],
-            ),
-            TextFormField(
-                controller: _descriptionController,
-                decoration: const InputDecoration(labelText: "Description"),
-                maxLines: 3),
-            const SizedBox(height: 16),
-            const Text("Hotel Photos",
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey.shade400),
-                  borderRadius: BorderRadius.circular(8)),
-              child: Column(
+      body: _isLoadingPlan
+          ? const Center(child: CircularProgressIndicator())
+          : Form(
+              key: _formKey,
+              child: ListView(
+                // ✅ SMART SAFEBAR FIX: Adds the exact height of the device navigation bar to the bottom padding
+                padding: EdgeInsets.fromLTRB(20.0, 20.0, 20.0,
+                    20.0 + MediaQuery.of(context).padding.bottom),
                 children: [
-                  if (_selectedImages.isNotEmpty)
-                    SizedBox(
-                      height: 100,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _selectedImages.length,
-                        itemBuilder: (context, index) => Padding(
-                          padding: const EdgeInsets.all(8.0),
+                  _buildModernSection(
+                    title: "Basic Information",
+                    icon: Icons.hotel,
+                    children: [
+                      _buildTextField(_nameController, "Hotel Name *"),
+                      const SizedBox(height: 15),
+                      _buildTextField(
+                          _slugController, "URL Slug (e.g. my-hotel-name) *",
+                          icon: Icons.link, onChanged: (val) {
+                        _slugManuallyEdited =
+                            true; // Stop auto-generation if user types manually
+                      }),
+                      const SizedBox(height: 15),
+                      DropdownButtonFormField<String>(
+                        value: _selectedHotelType,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Hotel Type *"),
+                        items: _hotelTypes
+                            .map((t) =>
+                                DropdownMenuItem(value: t, child: Text(t)))
+                            .toList(),
+                        onChanged: (val) =>
+                            setState(() => _selectedHotelType = val!),
+                      ),
+                      const SizedBox(height: 15),
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _buildTextField(
+                                  _pricePerNightController, "Price/Night (\$)*",
+                                  isNumber: true)),
+                          const SizedBox(width: 15),
+                          Expanded(
+                              child: _buildTextField(
+                                  _roomsCountController, "Total Rooms *",
+                                  isNumber: true)),
+                        ],
+                      ),
+                      const SizedBox(height: 15),
+                      DropdownButtonFormField<int>(
+                        value: _starRating,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Star Rating"),
+                        items: [1, 2, 3, 4, 5]
+                            .map((s) => DropdownMenuItem(
+                                value: s,
+                                child: Row(children: [
+                                  Text("$s "),
+                                  Icon(Icons.star,
+                                      size: 16, color: Colors.amber)
+                                ])))
+                            .toList(),
+                        onChanged: (val) => setState(() => _starRating = val!),
+                      ),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Description",
+                    icon: Icons.description,
+                    children: [
+                      TextFormField(
+                        controller: _descriptionController,
+                        maxLines: 4,
+                        maxLength: _isPro ? null : 150,
+                        style: GoogleFonts.poppins(),
+                        decoration:
+                            _inputDecoration("About the hotel *").copyWith(
+                          helperText: _isPro
+                              ? "Unlimited Description"
+                              : "Free Plan: Max 150 characters",
+                          helperStyle: GoogleFonts.poppins(
+                              color: _isPro ? Colors.green : Colors.red,
+                              fontSize: 12),
+                        ),
+                        validator: (v) => v!.isEmpty ? "Required" : null,
+                      ),
+                      if (!_isPro)
+                        _buildLockedBanner(
+                            "Upgrade to write unlimited descriptions",
+                            "UNLIMITED TEXT"),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Location",
+                    icon: Icons.location_on,
+                    children: [
+                      // --- PHASE 2: Smart Location Selector ---
+                      GestureDetector(
+                        onTap: () async {
+                          final result =
+                              await LocationSelectorSheet.show(context);
+                          if (result != null) {
+                            setState(() {
+                              _cityController.text = result.city ?? '';
+                              _areaController.text = result.district ?? '';
+                            });
+                          }
+                        },
+                        child: AbsorbPointer(
+                          child: _buildTextField(_cityController,
+                              "Tap to Select City & District *",
+                              icon: Icons.location_city),
+                        ),
+                      ),
+                      const SizedBox(height: 15),
+                      _buildTextField(
+                          _areaController, "Specific Address / Street *",
+                          icon: Icons.map),
+                      // --- END PHASE 2 ---
+                      const SizedBox(height: 15),
+
+                      GestureDetector(
+                        onTap: _pickLocationOnMap,
+                        child: Container(
+                          height: 160,
+                          decoration: BoxDecoration(
+                            color: Colors.grey[100],
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey[300]!),
+                          ),
                           child: Stack(
-                            clipBehavior: Clip.none,
+                            alignment: Alignment.center,
                             children: [
-                              ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Image.file(
-                                      File(_selectedImages[index].path),
-                                      width: 80,
-                                      height: 80,
-                                      fit: BoxFit.cover)),
-                              Positioned(
-                                top: -10,
-                                right: -10,
-                                child: IconButton(
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  icon: const Icon(Icons.cancel,
-                                      color: Colors.red),
-                                  onPressed: () => setState(
-                                      () => _selectedImages.removeAt(index)),
-                                ),
-                              ),
+                              if (_pickedLocation != null)
+                                const Icon(Icons.check_circle,
+                                    size: 50, color: Colors.green)
+                              else
+                                Icon(Icons.map,
+                                    size: 50, color: Colors.grey[400]),
                             ],
                           ),
                         ),
                       ),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Contact Info",
+                    icon: Icons.phone,
+                    children: [
+                      _buildTextField(
+                          _phoneCallController, "Hotel Call Phone *",
+                          icon: Icons.phone, isPhone: true),
+                      const SizedBox(height: 15),
+                      _buildTextField(
+                          _phoneWhatsappController, "WhatsApp Number *",
+                          icon: Icons.message, isPhone: true),
+                      const SizedBox(height: 15),
+                      _buildTextField(
+                          _phoneManagerController, "Manager Phone *",
+                          icon: Icons.person, isPhone: true),
+                      const SizedBox(height: 15),
+                      _buildTextField(
+                          _websiteController, "Website / Email (Optional)",
+                          icon: Icons.language),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Hotel Gallery",
+                    icon: Icons.photo_library,
+                    children: [
+                      if (_selectedImages.isNotEmpty)
+                        SizedBox(
+                          height: 110,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: _selectedImages.length,
+                            itemBuilder: (context, index) => Padding(
+                              padding: const EdgeInsets.only(right: 10.0),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Image.file(
+                                          File(_selectedImages[index].path),
+                                          width: 110,
+                                          height: 110,
+                                          fit: BoxFit.cover)),
+                                  Positioned(
+                                      top: -5,
+                                      right: -5,
+                                      child: GestureDetector(
+                                          onTap: () => setState(() =>
+                                              _selectedImages.removeAt(index)),
+                                          child: const CircleAvatar(
+                                              backgroundColor: Colors.white,
+                                              radius: 12,
+                                              child: Icon(Icons.close,
+                                                  color: Colors.red,
+                                                  size: 16)))),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 15),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              side: BorderSide(
+                                  color: _isPro ? Colors.blue : Colors.grey)),
+                          onPressed: _pickImages,
+                          icon: Icon(
+                              _isPro ? Icons.add_photo_alternate : Icons.lock,
+                              color: _isPro ? Colors.blue : Colors.grey),
+                          label: Text(
+                              _isPro
+                                  ? "Upload Photos"
+                                  : (_selectedImages.isEmpty
+                                      ? "Upload 1 Photo (Max)"
+                                      : "Gallery Locked (Max 1)"),
+                              style:
+                                  GoogleFonts.poppins(color: Colors.black87)),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // --- AMENITIES LOCKED SECTION ---
+                  _buildModernSection(
+                    title: "Amenities & Facilities",
+                    icon: Icons.pool,
+                    children: [
+                      if (!_isPro)
+                        GestureDetector(
+                          onTap: () =>
+                              _showModernUpgradeDialog("ALL FACILITIES"),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 15),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                                color: const Color(0xFFFFF8E1), // Light Amber
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: Colors.amber.withOpacity(0.5))),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.lock, color: Colors.amber),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                    child: Text(
+                                        "Amenities are locked. Upgrade to showcase your pool, gym, and wifi.",
+                                        style:
+                                            GoogleFonts.poppins(fontSize: 12))),
+                                Text("UNLOCK",
+                                    style: GoogleFonts.poppins(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.amber[800])),
+                              ],
+                            ),
+                          ),
+                        ),
+                      IgnorePointer(
+                        ignoring: !_isPro,
+                        child: Opacity(
+                          opacity: _isPro ? 1.0 : 0.5,
+                          child: Column(
+                            children: _amenitiesCategories.entries.map((entry) {
+                              return ExpansionTile(
+                                tilePadding: EdgeInsets.zero,
+                                title: Text(entry.key,
+                                    style: GoogleFonts.poppins(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14)),
+                                children: entry.value.map((amenity) {
+                                  return CheckboxListTile(
+                                    title: Text(amenity,
+                                        style:
+                                            GoogleFonts.poppins(fontSize: 13)),
+                                    value: _selectedAmenities[amenity] ?? false,
+                                    onChanged: (val) => setState(() =>
+                                        _selectedAmenities[amenity] = val!),
+                                    dense: true,
+                                    activeColor: Colors.blue,
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    contentPadding: EdgeInsets.zero,
+                                  );
+                                }).toList(),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Policies & Payment",
+                    icon: Icons.policy,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _buildTextField(
+                                  _checkInTimeController, "Check-in Time *")),
+                          const SizedBox(width: 15),
+                          Expanded(
+                              child: _buildTextField(
+                                  _checkOutTimeController, "Check-out Time *")),
+                        ],
+                      ),
+                      const SizedBox(height: 15),
+                      _buildTextField(_cancellationPolicyController,
+                          "Cancellation Policy *"),
+                      const SizedBox(height: 20),
+
+                      // --- MODERN PAYMENT METHOD TAGS ---
+                      Text("Payment Methods Accepted *",
+                          style: GoogleFonts.poppins(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.grey[700])),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _paymentMethods.map((method) {
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                                color: Colors.blue.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                    color: Colors.blue.withOpacity(0.3))),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(method,
+                                    style: GoogleFonts.poppins(
+                                        color: Colors.blue[800], fontSize: 13)),
+                                const SizedBox(width: 4),
+                                GestureDetector(
+                                  onTap: () => _removePaymentMethod(method),
+                                  child: Icon(Icons.close,
+                                      size: 16, color: Colors.blue[800]),
+                                )
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _paymentInputController,
+                              style: GoogleFonts.poppins(),
+                              decoration:
+                                  _inputDecoration("Add Method (e.g. Zaad)")
+                                      .copyWith(
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                  horizontal: 16,
+                                                  vertical: 12)),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Container(
+                            decoration: BoxDecoration(
+                                color: Colors.black,
+                                borderRadius: BorderRadius.circular(12)),
+                            child: IconButton(
+                              icon: const Icon(Icons.add, color: Colors.white),
+                              onPressed: _addPaymentMethod,
+                            ),
+                          )
+                        ],
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 30),
+                  SizedBox(
+                    height: 55,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        elevation: 5,
+                      ),
+                      onPressed: _isLoading ? null : _addHotel,
+                      child: _isLoading
+                          ? const CircularProgressIndicator(color: Colors.white)
+                          : Text("PUBLISH HOTEL",
+                              style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 1)),
                     ),
-                  OutlinedButton.icon(
-                      onPressed: _pickImages,
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                      label: const Text("Choose Photos")),
+                  ),
+                  const SizedBox(height: 50),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<int>(
-              value: _starRating,
-              decoration: const InputDecoration(labelText: "Star Rating"),
-              items: [1, 2, 3, 4, 5]
-                  .map((s) =>
-                      DropdownMenuItem(value: s, child: Text("$s Stars")))
-                  .toList(),
-              onChanged: (value) => setState(() => _starRating = value!),
-            ),
-            const SizedBox(height: 16),
-            const Text("Facilities",
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            Wrap(
-              spacing: 4.0,
-              children: _amenities.keys
-                  .map((key) => SizedBox(
-                        width: 200,
-                        child: CheckboxListTile(
-                          title: Text(_amenityLabels[key]!),
-                          value: _amenities[key],
-                          onChanged: (val) =>
-                              setState(() => _amenities[key] = val!),
-                          controlAffinity: ListTileControlAffinity.leading,
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ))
-                  .toList(),
-            ),
-            const Divider(height: 24),
-            TextFormField(
-                controller: _phoneController,
-                decoration: const InputDecoration(labelText: "Contact Phone")),
-            TextFormField(
-                controller: _websiteController,
-                decoration: const InputDecoration(
-                    labelText: "Website / Email (optional)")),
-            TextFormField(
-                controller: _checkInTimeController,
-                decoration: const InputDecoration(
-                    labelText: "Check-in / Check-out Time")),
-            TextFormField(
-                controller: _cancellationPolicyController,
-                decoration:
-                    const InputDecoration(labelText: "Cancellation Policy")),
-            TextFormField(
-                controller: _paymentMethodsController,
-                decoration: const InputDecoration(
-                    labelText: "Payment Methods Accepted")),
-          ],
-        ),
-      ),
-      bottomNavigationBar: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: ElevatedButton(
-          onPressed: _isLoading ? null : _addHotel,
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 16),
+    );
+  }
+
+  // --- UI HELPERS ---
+
+  Widget _buildModernSection(
+      {required String title,
+      required IconData icon,
+      required List<Widget> children}) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+                color: Colors.grey.withOpacity(0.05),
+                blurRadius: 10,
+                offset: const Offset(0, 4))
+          ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8)),
+                child: Icon(icon, color: Colors.blue[800], size: 20),
+              ),
+              const SizedBox(width: 12),
+              Text(title,
+                  style: GoogleFonts.poppins(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87)),
+            ],
           ),
-          child: _isLoading
-              ? const SizedBox(
-                  height: 20,
-                  width: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.white))
-              : const Text("Add Hotel"),
+          const SizedBox(height: 20),
+          ...children
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _inputDecoration(String label) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: GoogleFonts.poppins(color: Colors.grey[600], fontSize: 13),
+      filled: true,
+      fillColor: Colors.grey[50],
+      enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: Colors.grey[200]!)),
+      focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Colors.blue, width: 1.5)),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+    );
+  }
+
+  Widget _buildTextField(TextEditingController controller, String label,
+      {bool isNumber = false,
+      bool isPhone = false,
+      IconData? icon,
+      void Function(String)? onChanged}) {
+    return TextFormField(
+      controller: controller,
+      onChanged: onChanged,
+      keyboardType: isNumber
+          ? TextInputType.number
+          : (isPhone ? TextInputType.phone : TextInputType.text),
+      style: GoogleFonts.poppins(fontSize: 14),
+      decoration: _inputDecoration(label).copyWith(
+        prefixIcon:
+            icon != null ? Icon(icon, color: Colors.grey[400], size: 18) : null,
+      ),
+      validator: (v) => v!.isEmpty ? "Required" : null,
+    );
+  }
+
+  Widget _buildLockedBanner(String text, String feature) {
+    return GestureDetector(
+      onTap: () => _showModernUpgradeDialog(feature),
+      child: Container(
+        margin: const EdgeInsets.only(top: 10),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+        decoration: BoxDecoration(
+            color: Colors.red.withOpacity(0.05),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.red.withOpacity(0.2))),
+        child: Row(
+          children: [
+            const Icon(Icons.lock_outline, size: 14, color: Colors.red),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(text,
+                    style: GoogleFonts.poppins(
+                        color: Colors.red[800],
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500))),
+            const Icon(Icons.arrow_forward_ios, size: 10, color: Colors.red),
+          ],
         ),
       ),
     );
   }
 }
 
-// Helper screen for picking location, copied from maindashoriginal.dart
+// --- MAP PICKER HELPER ---
 class _MapPickerScreen extends StatefulWidget {
   const _MapPickerScreen();
-
   @override
   State<_MapPickerScreen> createState() => _MapPickerScreenState();
 }
@@ -356,65 +1197,62 @@ class _MapPickerScreenState extends State<_MapPickerScreen> {
   Future<void> _getCurrentLocation() async {
     try {
       LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
+      if (permission == LocationPermission.denied)
         permission = await Geolocator.requestPermission();
-      }
       if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return;
-      }
+          permission == LocationPermission.deniedForever) return;
       Position position = await Geolocator.getCurrentPosition();
-      _mapController?.animateCamera(
-        CameraUpdate.newLatLng(LatLng(position.latitude, position.longitude)),
-      );
+      _mapController?.animateCamera(CameraUpdate.newLatLng(
+          LatLng(position.latitude, position.longitude)));
     } catch (e) {
-      print("Could not get location: $e");
+      debugPrint("Location Error: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+                "Location permission is required to pin your hotel on the map."),
+            backgroundColor: Colors.red.shade800,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     }
-  }
-
-  void _selectLocation(LatLng position) {
-    setState(() {
-      _pickedLocation = position;
-    });
   }
 
   @override
   Widget build(BuildContext context) {
+    context.watch<SubscriptionProvider>(); // ✅ SYNC UI GLOBALLY
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Pick Location'),
+        title: Text('Pin Location',
+            style: GoogleFonts.poppins(color: Colors.black)),
+        backgroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.black),
+        elevation: 0,
         actions: [
           if (_pickedLocation != null)
             IconButton(
-              icon: const Icon(Icons.check),
-              onPressed: () => Navigator.of(context).pop(_pickedLocation),
-            ),
+                icon: const Icon(Icons.check, color: Colors.blue),
+                onPressed: () => Navigator.of(context).pop(_pickedLocation)),
         ],
       ),
       body: GoogleMap(
-        initialCameraPosition: const CameraPosition(
-          target: _initialPosition,
-          zoom: 14.0,
-        ),
-        onMapCreated: (controller) {
-          _mapController = controller;
-        },
-        onTap: _selectLocation,
-        markers: (_pickedLocation == null)
+        initialCameraPosition:
+            const CameraPosition(target: _initialPosition, zoom: 14.0),
+        onMapCreated: (controller) => _mapController = controller,
+        onTap: (pos) => setState(() => _pickedLocation = pos),
+        markers: _pickedLocation == null
             ? {}
             : {
                 Marker(
-                  markerId: const MarkerId('m1'),
-                  position: _pickedLocation!,
-                  infoWindow: const InfoWindow(title: 'Selected Location'),
-                ),
+                    markerId: const MarkerId('m1'), position: _pickedLocation!)
               },
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _getCurrentLocation,
-        tooltip: 'My Location',
-        child: const Icon(Icons.my_location),
-      ),
+          backgroundColor: Colors.white,
+          onPressed: _getCurrentLocation,
+          child: const Icon(Icons.my_location, color: Colors.black)),
     );
   }
 }

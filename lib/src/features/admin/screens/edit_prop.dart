@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
+import 'package:http/http.dart' as http;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/propert/models/property_model.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
@@ -126,14 +129,13 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
       return;
     }
     try {
-      final agentDoc = await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(user.uid)
-          .get();
-      if (mounted && agentDoc.exists) {
-        final role = agentDoc.data()?['role'] ?? 'agent';
+      // ✅ Fetch Agent details via Supabase API
+      final agentData = await ApiService.getAgent(user.uid);
+      if (mounted && agentData != null) {
+        final plan = (agentData['planTier'] ?? 'free').toString().toLowerCase();
+        final role = agentData['role'] ?? 'agent';
         setState(() {
-          _isAgentAdmin = (role == 'admin');
+          _isAgentAdmin = (role == 'admin' || role == 'sadmin' || plan == 'admin');
         });
       }
     } catch (e) {
@@ -252,7 +254,12 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
     setState(() => _isSaving = true);
 
     try {
-      // Handle image deletions
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        throw Exception("User not logged in");
+      }
+
+      // 1. Handle image deletions from Firebase Storage (Kept as requested)
       for (final imageUrl in _imagesToRemove) {
         try {
           await FirebaseStorage.instance.refFromURL(imageUrl).delete();
@@ -261,7 +268,7 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
         }
       }
 
-      // Handle image uploads
+      // 2. Handle new image uploads to Firebase Storage (Kept as requested)
       final List<String> newlyUploadedUrls = [];
       for (final imageFile in _newlySelectedImages) {
         final Uint8List fileBytes = await imageFile.readAsBytes();
@@ -290,7 +297,9 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
 
       final String gpsCoordinatesString = _gpsController.text.trim();
 
+      // 3. Build Update Payload for Next.js PATCH API
       final propertyData = {
+        'id': widget.property.id, // Property target ID
         'title': _titleController.text.trim(),
         'description': _descriptionController.text.trim(),
         'price': num.tryParse(_priceController.text) ?? 0,
@@ -299,18 +308,13 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
         'featured': _isAgentAdmin ? _isFeatured : false,
         'images': finalImageUrls,
         'searchKeywords': keywords,
-        'updatedAt': FieldValue.serverTimestamp(),
         'hasDiscount': _hasDiscount,
         'discountPrice': num.tryParse(_discountPriceController.text) ?? 0,
-
-        // Nested location map
         'location': {
           'city': _cityController.text.trim(),
           'area': _areaController.text.trim(),
           'gpsCoordinates': gpsCoordinatesString,
         },
-
-        // Nested features map
         'features': {
           'bedrooms': int.tryParse(_bedroomsController.text) ?? 0,
           'bathrooms': int.tryParse(_bathroomsController.text) ?? 0,
@@ -344,13 +348,25 @@ class _EditPropertyScreenState extends State<EditPropertyScreen> {
         },
       };
 
-      await FirebaseFirestore.instance
-          .collection('property')
-          .doc(widget.property.id)
-          .update(propertyData);
+      // 4. Get Auth Token & Send PATCH Request to Next.js API
+      final idToken = await user.getIdToken();
+      final response = await http.patch(
+        Uri.parse('${ApiService.baseUrl}/properties'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $idToken',
+        },
+        body: jsonEncode(propertyData),
+      );
 
-      _showSnackBar('Property updated successfully!', isError: false);
-      if (mounted) Navigator.of(context).pop();
+      final responseBody = jsonDecode(response.body);
+
+      if (response.statusCode == 200) {
+        _showSnackBar('Property updated successfully!', isError: false);
+        if (mounted) Navigator.of(context).pop();
+      } else {
+        throw Exception(responseBody['error'] ?? 'Server failed to update property');
+      }
     } catch (e) {
       _showSnackBar('An error occurred during save: $e');
     } finally {

@@ -142,30 +142,34 @@ class _DashboardPageContentState extends State<_DashboardPageContent> {
   }
 
   Future<DashboardData> _fetchDashboardData() async {
+    // 1. Fetch counts cheaply
+    final saleQuery = await FirebaseFirestore.instance
+        .collection('property')
+        .where('isForSale', isEqualTo: true)
+        .count()
+        .get();
+    final rentQuery = await FirebaseFirestore.instance
+        .collection('property')
+        .where('isForSale', isEqualTo: false)
+        .count()
+        .get();
+
+    int forSale = saleQuery.count ?? 0;
+    int forRent = rentQuery.count ?? 0;
+    int totalPropertiesCount = forSale + forRent;
+
+    // 2. Fetch the rest
     final results = await Future.wait([
-      FirebaseFirestore.instance.collection('property').get(),
       FirebaseFirestore.instance.collection('hotels').get(),
       FirebaseFirestore.instance.collection('users').get(),
     ]);
 
-    final propertiesSnapshot = results[0];
-    int forSale = 0;
-    int forRent = 0;
-    for (var doc in propertiesSnapshot.docs) {
-      final data = doc.data();
-      if (data.containsKey('isForSale')) {
-        if (data['isForSale'] == true) {
-          forSale++;
-        } else {
-          forRent++;
-        }
-      }
-    }
+    final hotelsSnapshot = results[0];
+    final usersSnapshot = results[1];
 
-    final hotelsSnapshot = results[1];
-    final usersSnapshot = results[2];
     int agentCount = 0;
     final Map<int, int> monthlyGrowth = {for (var i = 1; i <= 12; i++) i: 0};
+
     for (var doc in usersSnapshot.docs) {
       final data = doc.data();
       if (data.containsKey('role') && data['role'] == 'agent') {
@@ -181,7 +185,8 @@ class _DashboardPageContentState extends State<_DashboardPageContent> {
     }
 
     return DashboardData(
-      totalProperties: propertiesSnapshot.size,
+      totalProperties:
+          totalPropertiesCount, // FIXED: Now uses the cheap counter
       totalHotels: hotelsSnapshot.size,
       totalUsers: usersSnapshot.size,
       totalAgents: agentCount,

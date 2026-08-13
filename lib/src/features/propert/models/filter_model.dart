@@ -11,6 +11,7 @@ class FilterModel {
   bool? isFurnished; // ADDED: For features
   bool? hasGate; // ADDED: For features
   String? keywords;
+  bool? onlyPremium; // ✅ ADDED: For premium partner filtering
 
   FilterModel({
     this.saleType = 'rent', // Default to rent
@@ -23,6 +24,7 @@ class FilterModel {
     this.isFurnished, // ADDED
     this.hasGate, // ADDED
     this.keywords,
+    this.onlyPremium = false, // ✅ ADDED (defaults to false)
   });
 
   FilterModel copyWith({
@@ -36,6 +38,7 @@ class FilterModel {
     bool? isFurnished, // ADDED
     bool? hasGate, // ADDED
     String? keywords,
+    bool? onlyPremium, // ✅ ADDED
   }) {
     return FilterModel(
       saleType: saleType ?? this.saleType,
@@ -48,6 +51,7 @@ class FilterModel {
       isFurnished: isFurnished ?? this.isFurnished, // ADDED
       hasGate: hasGate ?? this.hasGate, // ADDED
       keywords: keywords ?? this.keywords,
+      onlyPremium: onlyPremium ?? this.onlyPremium, // ✅ ADDED
     );
   }
 
@@ -65,6 +69,7 @@ class FilterModel {
     isFurnished = null;
     hasGate = null;
     keywords = null;
+    onlyPremium = false; // ✅ ADDED
   }
   // --- END EXISTING LOGIC ---
 }

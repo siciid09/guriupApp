@@ -1,14 +1,21 @@
 import 'dart:async';
+import 'dart:ui'; // ✅ Required for Glassmorphism effects
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:google_fonts/google_fonts.dart'; // ✅ Added for modern typography
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
+import 'package:guriup/src/features/admin/screens/plans.dart';
 
-// Corrected imports to use the single source of truth for models
+// Using single source of truth for models
 import 'package:guriup/src/features/hotels/models/hotel_model.dart';
 import 'package:guriup/src/features/hotels/hotelview.dart';
 import 'package:guriup/src/features/propert/models/property_model.dart';
+import 'package:guriup/src/features/propert/provider/filter_provider.dart';
 import 'package:guriup/src/features/propert/screens/property_detail_screen.dart';
+import 'package:provider/provider.dart';
 import 'package:sliding_up_panel/sliding_up_panel.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
@@ -23,7 +30,8 @@ class _MapScreenState extends State<MapScreen>
     with
         AutomaticKeepAliveClientMixin<MapScreen>,
         SingleTickerProviderStateMixin {
-  final Completer<GoogleMapController> _controller = Completer();
+  // FIX: Removed 'final' so we can reset the completer if the map remounts
+  Completer<GoogleMapController> _controller = Completer();
   final PanelController _panelController = PanelController();
 
   // State variables for data
@@ -66,9 +74,12 @@ class _MapScreenState extends State<MapScreen>
     _propertyCameraPosition = _initialCameraPosition;
     _hotelCameraPosition = _initialCameraPosition;
 
-    _loadMapStyle();
-    _loadCustomMarkers().then((_) {
-      _fetchData();
+    // ✅ UNLOCKED: Everyone gets to see the map, but it only fetches premium listings!
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadMapStyle();
+      _loadCustomMarkers().then((_) {
+        _fetchData();
+      });
     });
   }
 
@@ -87,7 +98,7 @@ class _MapScreenState extends State<MapScreen>
     setState(() {
       _selectedItem = null;
       _circles.clear();
-      _updateMarkers(); 
+      _updateMarkers();
       if (_panelController.isPanelOpen) {
         _panelController.close();
       }
@@ -148,41 +159,84 @@ class _MapScreenState extends State<MapScreen>
   }
 
   Future<void> _fetchPropertiesWithCoordinates() async {
+    setState(() => _isLoading = true);
     try {
-      // --- FIX: The original query was invalid and returned no data. ---
-      // Firestore doesn't allow combining `isNotEqualTo` with other filters.
-      // This is replaced with a `whereIn` query to correctly fetch all
-      // properties that are not sold or archived.
-      final snapshot = await FirebaseFirestore.instance
-          .collection('property')
-          .where('status', whereIn: ['available', 'rented_out'])
-          .where('isArchived', isEqualTo: false)
+      final List<String> premiumTiers = [
+        'pro',
+        'premium',
+        'agent_pro',
+        'admin',
+        'Pro',
+        'Premium'
+      ];
+
+      // 1. Fetch Premium IDs from ONLY the 'agents' collection
+      final agentsSnap = await FirebaseFirestore.instance
+          .collection('agents')
+          .where('planTier', whereIn: premiumTiers)
           .get();
 
-      final allProperties =
-          snapshot.docs.map((doc) => Property.fromFirestore(doc)).toList();
+      List<String> premiumList = agentsSnap.docs.map((doc) => doc.id).toList();
+
+      if (premiumList.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _propertiesOnMap = [];
+            _updateMarkers();
+          });
+        }
+        return;
+      }
+
+      // 2. Fetch properties ONLY for these premium agents
+      List<Property> fetchedProperties = [];
+
+      // Firestore 'whereIn' limits to 10, so we chunk the IDs
+      for (var i = 0; i < premiumList.length; i += 10) {
+        final chunk = premiumList.sublist(
+            i, i + 10 > premiumList.length ? premiumList.length : i + 10);
+
+        // ✅ Fetch all properties owned by these agents
+        final propSnapshot = await FirebaseFirestore.instance
+            .collection('property')
+            .where('agentId', whereIn: chunk)
+            .get();
+
+        // ✅ Filter locally to bypass Firestore Index crashes
+        fetchedProperties.addAll(propSnapshot.docs
+            .map((doc) => Property.fromFirestore(doc))
+            .where((p) => p.status == 'available' && p.isArchived == false));
+      }
+
       if (mounted) {
         setState(() {
+          // 3. Filter to only properties that actually have GPS coordinates
           _propertiesOnMap =
-              allProperties.where((p) => p.coordinates != null).toList();
+              fetchedProperties.where((p) => p.coordinates != null).toList();
+          _updateMarkers();
         });
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error loading properties: $e')));
-      }
+      debugPrint("Map Property Fetch Error: $e");
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _fetchHotelsWithCoordinates() async {
     try {
-      final snapshot =
-          await FirebaseFirestore.instance.collection('hotels').get();
+      // --- NORMAL FETCHING: Only show paid/verified hotels ---
+      final snapshot = await FirebaseFirestore.instance
+          .collection('hotels')
+          .where('planTier', isNotEqualTo: 'free') // ✅ Unified multi-tier check
+          .limit(50) // ✅ BILLING FIX: Limit to 50 hotels
+          .get();
+
       final allHotels =
           snapshot.docs.map((doc) => Hotel.fromFirestore(doc)).toList();
       if (mounted) {
         setState(() {
+          // Filter out null coordinates (Ghost Listings)
           _hotelsOnMap = allHotels.where((h) => h.coordinates != null).toList();
         });
       }
@@ -241,9 +295,9 @@ class _MapScreenState extends State<MapScreen>
           circleId: CircleId(item.id),
           center: item.coordinates!,
           radius: 150,
-          strokeWidth: 3,
-          strokeColor: theme.primaryColor,
-          fillColor: theme.primaryColor.withOpacity(0.15),
+          strokeWidth: 2,
+          strokeColor: theme.primaryColor.withOpacity(0.8),
+          fillColor: theme.primaryColor.withOpacity(0.2),
         ),
       );
     });
@@ -281,16 +335,25 @@ class _MapScreenState extends State<MapScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Map View"),
-        elevation: 0.5,
+        title: Text(context.tr('map_view') ?? "Map View", 
+            style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 20)),
+        elevation: 0,
+        backgroundColor: theme.scaffoldBackgroundColor,
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: theme.primaryColor,
+          indicatorWeight: 3,
           labelColor: theme.primaryColor,
           unselectedLabelColor: Colors.grey,
-          tabs: const [
-            Tab(icon: Icon(Icons.home_work_outlined), text: 'Properties'),
-            Tab(icon: Icon(Icons.hotel_outlined), text: 'Hotels'),
+          labelStyle: GoogleFonts.poppins(fontWeight: FontWeight.w700),
+          unselectedLabelStyle: GoogleFonts.poppins(fontWeight: FontWeight.w500),
+          tabs: [
+            Tab(
+                icon: const Icon(Icons.home_work_rounded),
+                text: context.tr('properties_tab') ?? 'Properties'),
+            Tab(
+                icon: const Icon(Icons.hotel_rounded),
+                text: context.tr('hotels_tab') ?? 'Hotels'),
           ],
         ),
       ),
@@ -299,9 +362,15 @@ class _MapScreenState extends State<MapScreen>
         minHeight: 100,
         maxHeight: MediaQuery.of(context).size.height * 0.55,
         color: theme.cardColor,
+        boxShadow: [
+          BoxShadow(
+            blurRadius: 20.0,
+            color: Colors.black.withOpacity(0.15),
+          ),
+        ],
         borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(24.0),
-          topRight: Radius.circular(24.0),
+          topLeft: Radius.circular(32.0), // ✅ Modern large radius
+          topRight: Radius.circular(32.0),
         ),
         panelBuilder: (sc) => _buildSlidingPanel(sc),
         body: _buildMapBody(),
@@ -324,8 +393,11 @@ class _MapScreenState extends State<MapScreen>
           mapType: _currentMapType,
           initialCameraPosition: _initialCameraPosition,
           onMapCreated: (GoogleMapController controller) {
+            if (_controller.isCompleted) {
+              _controller = Completer<GoogleMapController>();
+            }
             _controller.complete(controller);
-            _setMapStyle();
+            _setMapStyle(); // Makes Dark Mode work.
           },
           onCameraIdle: () async {
             final GoogleMapController controller = await _controller.future;
@@ -355,50 +427,67 @@ class _MapScreenState extends State<MapScreen>
             });
           },
         ),
+        
+        // ✅ SUPER MODERN FLOATING MAP CONTROLS (GLASSMORPHISM)
         Positioned(
           top: 16,
           right: 16,
           child: SafeArea(
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-              decoration: BoxDecoration(
-                color: theme.cardColor.withOpacity(0.9),
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
-                    blurRadius: 10,
-                    spreadRadius: 2,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: theme.cardColor.withOpacity(0.85),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(color: Colors.white.withOpacity(0.2), width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.1),
+                        blurRadius: 15,
+                        spreadRadius: 1,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Column(
-                children: [
-                  IconButton(
-                    icon: Icon(Icons.add,
-                        color: theme.textTheme.bodyLarge?.color),
-                    onPressed: _zoomIn,
+                  child: Column(
+                    children: [
+                      IconButton(
+                        icon: Icon(Icons.add_rounded,
+                            color: theme.textTheme.bodyLarge?.color, size: 28),
+                        onPressed: _zoomIn,
+                      ),
+                      Container(
+                        height: 1,
+                        width: 24,
+                        color: Colors.grey.withOpacity(0.3),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.remove_rounded,
+                            color: theme.textTheme.bodyLarge?.color, size: 28),
+                        onPressed: _zoomOut,
+                      ),
+                      Container(
+                        height: 1,
+                        width: 24,
+                        color: Colors.grey.withOpacity(0.3),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.layers_rounded,
+                            color: theme.primaryColor, size: 24),
+                        onPressed: _toggleMapType,
+                      ),
+                    ],
                   ),
-                  const Divider(height: 8, indent: 8, endIndent: 8),
-                  IconButton(
-                    icon: Icon(Icons.remove,
-                        color: theme.textTheme.bodyLarge?.color),
-                    onPressed: _zoomOut,
-                  ),
-                  const Divider(height: 8, indent: 8, endIndent: 8),
-                  IconButton(
-                    icon: Icon(Icons.layers_outlined,
-                        color: theme.textTheme.bodyLarge?.color),
-                    onPressed: _toggleMapType,
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ),
         if (_isLoading)
           Container(
-            color: theme.scaffoldBackgroundColor.withOpacity(0.5),
+            color: theme.scaffoldBackgroundColor.withOpacity(0.6),
             child: const Center(child: CircularProgressIndicator()),
           ),
       ],
@@ -409,13 +498,14 @@ class _MapScreenState extends State<MapScreen>
     final theme = Theme.of(context);
     return Column(
       children: [
+        // ✅ Modern pill-shaped drag handle
         Container(
-          width: 40,
+          width: 50,
           height: 5,
-          margin: const EdgeInsets.symmetric(vertical: 8),
+          margin: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
-            color: theme.textTheme.bodyLarge?.color?.withOpacity(0.2),
-            borderRadius: BorderRadius.circular(12),
+            color: Colors.grey.withOpacity(0.3),
+            borderRadius: BorderRadius.circular(10),
           ),
         ),
         Expanded(
@@ -435,13 +525,15 @@ class _MapScreenState extends State<MapScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20.0),
+          padding: const EdgeInsets.fromLTRB(24, 10, 24, 15),
           child: Text(
-            isPropertiesTab ? "Properties Near You" : "Hotels Near You",
-            style: theme.textTheme.headlineLarge?.copyWith(fontSize: 20),
+            isPropertiesTab
+                ? context.tr('properties_near_you') ?? "Properties Near You"
+                : context.tr('hotels_near_you') ?? "Hotels Near You",
+            style: GoogleFonts.poppins(
+                fontSize: 20, fontWeight: FontWeight.bold, letterSpacing: 0.5),
           ),
         ),
-        const SizedBox(height: 10),
         Expanded(
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 300),
@@ -459,15 +551,17 @@ class _MapScreenState extends State<MapScreen>
 
   Widget _buildPropertiesListView(ScrollController sc) {
     if (_propertiesOnMap.isEmpty) {
-      return const Center(
-          key: ValueKey('no_properties'),
-          child: Text("No properties with locations found."));
+      return Center(
+          key: const ValueKey('no_properties'),
+          child: Text("No properties with locations found.", style: GoogleFonts.poppins(color: Colors.grey)));
     }
-    return ListView.builder(
+    return ListView.separated(
       key: const ValueKey('properties_list'),
       controller: sc,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       itemCount: _propertiesOnMap.length,
+      separatorBuilder: (context, index) => const SizedBox(height: 16),
       itemBuilder: (context, index) =>
           _buildPropertyListItem(_propertiesOnMap[index]),
     );
@@ -475,15 +569,17 @@ class _MapScreenState extends State<MapScreen>
 
   Widget _buildHotelsListView(ScrollController sc) {
     if (_hotelsOnMap.isEmpty) {
-      return const Center(
-          key: ValueKey('no_hotels'),
-          child: Text("No hotels with locations found."));
+      return Center(
+          key: const ValueKey('no_hotels'),
+          child: Text("No hotels with locations found.", style: GoogleFonts.poppins(color: Colors.grey)));
     }
-    return ListView.builder(
+    return ListView.separated(
       key: const ValueKey('hotels_list'),
       controller: sc,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       itemCount: _hotelsOnMap.length,
+      separatorBuilder: (context, index) => const SizedBox(height: 16),
       itemBuilder: (context, index) => _buildHotelListItem(_hotelsOnMap[index]),
     );
   }
@@ -515,219 +611,435 @@ class _MapScreenState extends State<MapScreen>
 
     return ListView(
       controller: sc,
+      physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.zero,
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: 20.0, right: 8.0),
+          padding: const EdgeInsets.fromLTRB(24, 10, 20, 10),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Expanded(
-                child: Text(
-                  "Selected Item",
-                  style: theme.textTheme.headlineLarge?.copyWith(fontSize: 20),
-                ),
+              Text(
+                "Selected Location",
+                style: GoogleFonts.poppins(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: theme.primaryColor),
               ),
-              IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    setState(() {
-                      _selectedItem = null;
-                      _circles.clear();
-                    });
-                    _updateMarkers();
-                  })
+              Container(
+                decoration: BoxDecoration(
+                  color: Colors.grey.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () {
+                      setState(() {
+                        _selectedItem = null;
+                        _circles.clear();
+                      });
+                      _updateMarkers();
+                    }),
+              )
             ],
           ),
         ),
-        listItem,
         Padding(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.symmetric(horizontal: 20.0),
+          child: listItem,
+        ),
+        Padding(
+          padding: const EdgeInsets.all(24.0),
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 50),
+              minimumSize: const Size(double.infinity, 60),
+              elevation: 4,
+              shadowColor: theme.primaryColor.withOpacity(0.4),
               backgroundColor: theme.primaryColor,
-              foregroundColor: theme.colorScheme.onPrimary,
+              foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(20), // ✅ Modern pill radius
               ),
             ),
             onPressed: viewDetailsAction,
-            child: const Text("View Details", style: TextStyle(fontSize: 16)),
+            child: Text(context.tr('view_full_details') ?? "View Full Details",
+                style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold)),
           ),
         )
       ],
     );
   }
 
+  // --- MODERN PROPERTY CARD ---
   Widget _buildPropertyListItem(Property property, {bool isSelected = false}) {
     final theme = Theme.of(context);
-    return GestureDetector(
+    final isDark = theme.brightness == Brightness.dark;
+
+    return _BouncingCard(
       onTap: () => _handleMarkerTap(property),
-      child: Card(
-        color: theme.scaffoldBackgroundColor,
-        elevation: isSelected ? 4 : 1,
-        margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: isSelected
-              ? BorderSide(color: theme.primaryColor, width: 2)
-              : BorderSide(color: theme.dividerColor.withOpacity(0.5)),
+      child: Container(
+        height: 130,
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(24),
+          border: isSelected
+              ? Border.all(color: theme.primaryColor, width: 2)
+              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
+          boxShadow: [
+            if (!isDark && !isSelected)
+              BoxShadow(
+                color: Colors.black.withOpacity(0.04),
+                blurRadius: 15,
+                offset: const Offset(0, 5),
+              )
+          ],
         ),
-        child: SizedBox(
-          height: 120,
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  bottomLeft: Radius.circular(16),
-                ),
-                child: CachedNetworkImage(
-                  imageUrl: property.images.isNotEmpty
-                      ? property.images.first
-                      : 'https://placehold.co/400/grey/white?text=No+Image',
-                  width: 110,
-                  height: 120,
+        child: Row(
+          children: [
+            // Image Section
+            Container(
+              width: 130,
+              height: 130,
+              decoration: BoxDecoration(
+                borderRadius: const BorderRadius.horizontal(left: Radius.circular(24)),
+                image: DecorationImage(
+                  image: CachedNetworkImageProvider(
+                    property.images.isNotEmpty
+                        ? property.images.first
+                        : 'https://placehold.co/400/grey/white?text=No+Image',
+                  ),
                   fit: BoxFit.cover,
                 ),
               ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        property.type.toUpperCase(),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.primaryColor,
-                          fontWeight: FontWeight.bold,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.horizontal(
+                            left: Radius.circular(24)),
+                        gradient: LinearGradient(
+                          colors: [
+                            Colors.black.withOpacity(0.4),
+                            Colors.transparent
+                          ],
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        property.title,
-                        style: theme.textTheme.titleMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        property.isForSale ? 'For Sale' : 'For Rent',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.textTheme.bodyMedium?.color
-                                ?.withOpacity(0.7)),
-                      ),
-                      const Spacer(),
-                      Text(
-                        property.displayPrice,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          color: theme.primaryColor,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
+                ],
+              ),
+            ),
+            // Content Section
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // Top: Type Chip
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: theme.primaryColor.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        property.type.toUpperCase(),
+                        style: GoogleFonts.poppins(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: theme.primaryColor),
+                      ),
+                    ),
+                    // Middle: Title
+                    Text(
+                      property.title,
+                      style: GoogleFonts.poppins(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: theme.textTheme.bodyLarge?.color,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    // Bottom: Price & Status
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              property.displayPrice,
+                              style: GoogleFonts.poppins(
+                                color: theme.primaryColor,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 18,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: property.isForSale
+                                ? Colors.orange.withOpacity(0.15)
+                                : Colors.blue.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            property.isForSale ? 'SALE' : 'RENT',
+                            style: GoogleFonts.poppins(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: property.isForSale
+                                  ? Colors.orange
+                                  : Colors.blue,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-              )
-            ],
-          ),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
+  // --- MODERN HOTEL CARD ---
   Widget _buildHotelListItem(Hotel hotel, {bool isSelected = false}) {
     final theme = Theme.of(context);
-    return GestureDetector(
+    final isDark = theme.brightness == Brightness.dark;
+
+    return _BouncingCard(
       onTap: () => _handleMarkerTap(hotel),
-      child: Card(
-        color: theme.scaffoldBackgroundColor,
-        elevation: isSelected ? 4 : 1,
-        margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: isSelected
-              ? BorderSide(color: theme.primaryColor, width: 2)
-              : BorderSide(color: theme.dividerColor.withOpacity(0.5)),
+      child: Container(
+        height: 130,
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(24),
+          border: isSelected
+              ? Border.all(color: theme.primaryColor, width: 2)
+              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
+          boxShadow: [
+            if (!isDark && !isSelected)
+              BoxShadow(
+                color: Colors.black.withOpacity(0.04),
+                blurRadius: 15,
+                offset: const Offset(0, 5),
+              )
+          ],
         ),
-        child: SizedBox(
-          height: 120,
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  bottomLeft: Radius.circular(16),
-                ),
-                child: CachedNetworkImage(
-                  imageUrl: hotel.images.isNotEmpty
-                      ? hotel.images.first
-                      : 'https://placehold.co/400/grey/white?text=No+Image',
-                  width: 110,
-                  height: 120,
+        child: Row(
+          children: [
+            // Image Section
+            Container(
+              width: 130,
+              height: 130,
+              decoration: BoxDecoration(
+                borderRadius:
+                    const BorderRadius.horizontal(left: Radius.circular(24)),
+                image: DecorationImage(
+                  image: CachedNetworkImageProvider(
+                    hotel.images.isNotEmpty
+                        ? hotel.images.first
+                        : 'https://placehold.co/400/grey/white?text=No+Image',
+                  ),
                   fit: BoxFit.cover,
                 ),
               ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        hotel.name,
-                        style: theme.textTheme.titleMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Icon(Icons.location_on_outlined,
-                              color: theme.textTheme.bodySmall?.color,
-                              size: 14),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              '${hotel.area}, ${hotel.city}',
-                              style: theme.textTheme.bodySmall,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Icon(Icons.star, color: Colors.amber, size: 16),
-                          const SizedBox(width: 4),
-                          Text(
-                            hotel.rating.toStringAsFixed(1),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const Spacer(),
-                      Text(
-                        hotel.displayPrice,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          color: theme.primaryColor,
-                          fontWeight: FontWeight.bold,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.horizontal(
+                            left: Radius.circular(24)),
+                        gradient: LinearGradient(
+                          colors: [
+                            Colors.black.withOpacity(0.5),
+                            Colors.transparent
+                          ],
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
                         ),
                       ),
-                    ],
+                    ),
                   ),
+                  // ✅ Glassmorphism Rating Badge
+                  Positioned(
+                    bottom: 10,
+                    left: 10,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.2),
+                            border: Border.all(color: Colors.white.withOpacity(0.3)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.star_rounded,
+                                  color: Colors.amber, size: 14),
+                              const SizedBox(width: 4),
+                              Text(
+                                hotel.rating.toStringAsFixed(1),
+                                style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                ],
+              ),
+            ),
+            // Content
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          hotel.name,
+                          style: GoogleFonts.poppins(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: theme.textTheme.bodyLarge?.color,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(Icons.location_on_rounded,
+                                color: Colors.grey[500], size: 14),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                '${hotel.area}, ${hotel.city}',
+                                style: GoogleFonts.poppins(
+                                    color: Colors.grey[500],
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Starts from",
+                              style: GoogleFonts.poppins(
+                                  fontSize: 10, color: Colors.grey[500], fontWeight: FontWeight.w500),
+                            ),
+                            Text(
+                              hotel.displayPrice.replaceAll('/ night', ''),
+                              style: GoogleFonts.poppins(
+                                color: theme.primaryColor,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 18,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                              color: theme.primaryColor.withOpacity(0.1),
+                              shape: BoxShape.circle),
+                          child: Icon(Icons.arrow_forward_ios_rounded,
+                              size: 14, color: theme.primaryColor),
+                        )
+                      ],
+                    ),
+                  ],
                 ),
-              )
-            ],
-          ),
+              ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+// --- HELPER: CLICK ANIMATION WRAPPER ---
+class _BouncingCard extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  const _BouncingCard({required this.child, required this.onTap});
+
+  @override
+  State<_BouncingCard> createState() => _BouncingCardState();
+}
+
+class _BouncingCardState extends State<_BouncingCard>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _scaleAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 100));
+    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.96)
+        .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => _controller.forward(),
+      onTapUp: (_) {
+        _controller.reverse();
+        widget.onTap();
+      },
+      onTapCancel: () => _controller.reverse(),
+      child: ScaleTransition(
+        scale: _scaleAnimation,
+        child: widget.child,
       ),
     );
   }
