@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 
 class HotelSettingsScreen extends StatefulWidget {
   final String hotelId;
@@ -34,10 +35,8 @@ class _HotelSettingsScreenState extends State<HotelSettingsScreen> {
   Future<void> _updateSetting(String key, bool value) async {
     setState(() => _isSaving = true);
     try {
-      await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .update({key: value});
+      final response = await HotelApiService().updateHotel(widget.hotelId, {key: value});
+      if (!response.isSuccess) throw Exception(response.message);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

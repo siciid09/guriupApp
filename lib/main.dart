@@ -7,6 +7,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
+import 'package:guriup/src/features/propert/provider/filtertwo.dart';
 import 'package:provider/provider.dart';
 
 // --- FINANCE APP IMPORT ---
@@ -32,6 +34,11 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Hide the red debug error screens globally
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return const SizedBox.shrink(); // Returns an empty invisible box instead of the red error
+  };
 
   // 1. Initialize Firebase (Keep this awaited, it's fast enough)
   await Firebase.initializeApp(
@@ -63,8 +70,10 @@ Future<void> main() async {
         ChangeNotifierProvider(create: (context) => LanguageProvider()),
 
         // ✅ ADDED: The Live Wire! Global Subscription state
-        ChangeNotifierProvider(create: (context) => SubscriptionProvider()),
-      ],
+      ChangeNotifierProvider(create: (context) => SubscriptionProvider()),
+
+        // ✅ Shared location filter — home.dart, hotelsmain.dart, etc. all listen to this
+        ChangeNotifierProvider(create: (context) => LocationFilterProvider()),      ],
       child: const MyApp(),
     ),
   );
@@ -120,10 +129,10 @@ class MyApp extends StatelessWidget {
           settings.authorizationStatus == AuthorizationStatus.provisional) {
         String? token = await FirebaseMessaging.instance.getToken();
         if (token != null) {
-          await FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .set({'fcmToken': token}, SetOptions(merge: true));
+          await ApiService.updateUserProfile({
+            'id': user.uid,
+            'fcmToken': token,
+          });
         }
       } else {
         print("User declined push notifications.");

@@ -1,5 +1,7 @@
 // lib/src/features/profile/screens/about.dart
 
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -13,6 +15,7 @@ import 'package:guriup/src/features/admin/screens/hoteladmin.dart';
 import 'package:guriup/src/features/admin/screens/newdash/dashcont.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscribe.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/propert/screens/notify.dart';
 // --- End Imports ---
 import 'package:share_plus/share_plus.dart';
@@ -53,6 +56,7 @@ class _AboutScreenState extends State<AboutScreen>
   final GoogleSignIn _googleSignIn = GoogleSignIn();
 
   @override
+  // ✅ FIX: Keeps the tab alive to prevent constant refreshing on every click
   bool get wantKeepAlive => true;
 
   @override
@@ -60,9 +64,7 @@ class _AboutScreenState extends State<AboutScreen>
     super.initState();
     // Check if user is logged in before fetching data
     if (_auth.currentUser != null) {
-      if (!_hasDataLoaded) {
-        _fetchUserData();
-      }
+      _fetchUserData(); // 🔥 ALWAYS FETCH! (No more hiding behind _hasDataLoaded cache)
     } else {
       // If guest, stop loading immediately
       setState(() {
@@ -84,26 +86,55 @@ class _AboutScreenState extends State<AboutScreen>
     }
 
     try {
-      final doc = await _firestore.collection('users').doc(user.uid).get();
-      if (doc.exists && mounted) {
+      // ✅ API Fetch
+      Map<String, dynamic>? userData = await ApiService.getUserProfile(user.uid);
+      
+      // --- SMART FALLBACK START ---
+      if (userData == null || userData['role'] == null || userData['role'] == 'user') {
+        userData ??= {};
+        
+        // 1. Check Hotels FIRST (Independent of Agents API)
+        try {
+          final hotelRes = await http.get(Uri.parse('https://guriup.com/api/hotels?adminId=${user.uid}'));
+          if (hotelRes.statusCode == 200) {
+            final hotelData = json.decode(hotelRes.body);
+            if (hotelData['hotels'] != null && hotelData['hotels'].isNotEmpty) {
+              userData['role'] = 'hoadmin';
+            }
+          }
+        } catch (e) {
+          debugPrint("Hotel Fallback Error: $e");
+        }
+
+        // 2. Check Agents SECOND (Only if they aren't already a Hotel Admin)
+        if (userData['role'] == null || userData['role'] == 'user') {
+          try {
+            final agentRes = await http.get(Uri.parse('https://guriup.com/api/agents?id=${user.uid}'));
+            if (agentRes.statusCode == 200) {
+              final agentData = json.decode(agentRes.body);
+              if (agentData != null && (agentData['id'] != null || agentData['userid'] != null)) {
+                userData['role'] = 'reagent';
+                userData['name'] = agentData['name'] ?? agentData['agencyName'] ?? userData['name'];
+              }
+            }
+          } catch (e) {
+            debugPrint("Agent Fallback Error: $e");
+          }
+        }
+      }
+      // --- SMART FALLBACK END ---
+      
+      if (mounted) {
         setState(() {
-          _userData = doc.data();
-          _nameCtrl.text = _userData?['name'] ?? '';
-          _phoneCtrl.text = _userData?['phoneNumber'] ?? '';
-        });
-      } else if (mounted) {
-        setState(() {
-          _userData = {
-            'name': user.displayName ?? user.email?.split('@')[0] ?? 'User',
-            'email': user.email ?? 'Not available',
-            'phoneNumber': user.phoneNumber,
-            'role': 'user'
-          };
+          _userData = userData;
+          _nameCtrl.text = _userData?['name'] ?? user.displayName ?? '';
+          _phoneCtrl.text = _userData?['phone'] ?? _userData?['phoneNumber'] ?? '';
+          _isLoading = false;
+          _hasDataLoaded = true;
         });
       }
     } catch (e) {
       debugPrint("Error fetching user data: $e");
-    } finally {
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -117,14 +148,21 @@ class _AboutScreenState extends State<AboutScreen>
   Future<void> _saveProfile() async {
     if (_nameCtrl.text.trim().isEmpty) return;
     setState(() => _isSaving = true);
+    
     try {
-      await _firestore.collection('users').doc(_auth.currentUser!.uid).update({
+      final payload = {
+        'uid': _auth.currentUser!.uid,
         'name': _nameCtrl.text.trim(),
-        if (_phoneCtrl.text.isNotEmpty &&
-            (_userData?['phoneNumber'] == null ||
-                _userData?['phoneNumber'] == ''))
-          'phoneNumber': _phoneCtrl.text.trim(),
-      });
+      };
+      
+      if (_phoneCtrl.text.isNotEmpty) {
+        payload['phone'] = _phoneCtrl.text.trim();
+      }
+      
+      // ✅ Update via API
+      final success = await ApiService.updateUserProfile(payload);
+      if (!success) throw Exception("Server rejected profile update.");
+      
       _fetchUserData(); // Refresh data
       setState(() => _isEditing = false);
     } catch (e) {
@@ -331,12 +369,16 @@ class _AboutScreenState extends State<AboutScreen>
       ),
       body: _isLoading
           ? Center(child: CircularProgressIndicator(color: theme.primaryColor))
-          : SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
-              child: Column(
-                children: [
+          : RefreshIndicator(
+              onRefresh: _fetchUserData,
+              color: theme.primaryColor,
+              child: SingleChildScrollView(
+                // 🔥 MUST BE AlwaysScrollable SO YOU CAN PULL-TO-REFRESH
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
+                child: Column(
+                  children: [
                   // DUAL STATE HEADER: Guest Card or User Profile
                   if (isGuest)
                     _buildGuestHeader()
@@ -561,7 +603,7 @@ class _AboutScreenState extends State<AboutScreen>
                 ],
               ),
             ),
-    );
+    ));
   }
 
   // --- Helper Widgets ---

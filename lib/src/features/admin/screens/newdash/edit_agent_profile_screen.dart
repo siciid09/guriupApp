@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -146,14 +147,17 @@ class _EditAgentProfileScreenState extends State<EditAgentProfileScreen> {
         'photoUrl': newPhotoUrl,
         'profileImageUrl': newPhotoUrl, // Legacy fallback[cite: 8]
         'coverPhoto': newCoverUrl,
-        'updatedAt': FieldValue.serverTimestamp(),
+        'updatedAt': DateTime.now().toIso8601String(),
       };
 
-      // 3. Sync to both Collections (Source of Truth)[cite: 8]
-      await FirebaseFirestore.instance.collection('agents').doc(user.uid).set(updateData, SetOptions(merge: true));
-      await FirebaseFirestore.instance.collection('users').doc(user.uid).set(updateData, SetOptions(merge: true));
+      // 3. Sync to Supabase via API
+      updateData['id'] = user.uid;
+      final success = await ApiService.updateUserProfile(updateData);
+      if (!success) {
+        debugPrint("Failed to sync profile to API");
+      }
 
-      // 4. Update core FirebaseAuth profile[cite: 8]
+      // 4. Update core FirebaseAuth profile
       await user.updateDisplayName(updatedName);
       if (newPhotoUrl != null) await user.updatePhotoURL(newPhotoUrl);
 

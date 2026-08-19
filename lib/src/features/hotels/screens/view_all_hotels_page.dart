@@ -5,11 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:guriup/src/features/hotels/listing_card.dart';
 import 'package:guriup/src/features/hotels/models/hotel_card.dart';
 import 'package:guriup/src/features/hotels/models/hotel_model.dart';
-import 'package:guriup/src/features/hotels/model/latest_hotel_card.dart';
+import 'package:guriup/src/features/hotels/model/feaurednew.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:url_launcher/url_launcher.dart'; // ✅ ADDED FOR INDEX FIXING
-import 'package:guriup/src/features/hotels/model/latest_hotel_card.dart';
+
 
 class ViewAllHotelsPage extends StatelessWidget {
   final Stream<QuerySnapshot> hotelsStream;

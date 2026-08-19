@@ -3,6 +3,7 @@
 import 'dart:ui'; // ✅ ADDED for Glassmorphism
 import 'package:flutter/material.dart';
 import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/propert/models/property_model.dart';
 import 'package:guriup/src/features/propert/provider/fav_pov.dart';
 import 'package:guriup/src/features/propert/screens/property_detail_screen.dart';
@@ -123,24 +124,19 @@ class PropertyCard extends StatelessWidget {
         property.status.toLowerCase() == 'rented';
     final bool hasValidDiscount = property.hasValidDiscount;
 
-    return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance
-          .collection('agents')
-          .doc(property.agentId)
-          .get()
-          .then((agentDoc) async {
-        if (agentDoc.exists) return agentDoc;
-        return await FirebaseFirestore.instance
-            .collection('users')
-            .doc(property.agentId)
-            .get();
+    return FutureBuilder<Map<String, dynamic>?>(
+      future: ApiService.getAgent(property.agentId).then((agentData) async {
+        if (agentData != null && agentData['agent'] != null) {
+          return agentData['agent'] as Map<String, dynamic>;
+        }
+        return await ApiService.getUserProfile(property.agentId);
       }),
       builder: (context, snapshot) {
         bool isPro = property.isPro;
         String displayAgentName = property.agentName;
 
-        if (snapshot.hasData && snapshot.data!.exists) {
-          final liveData = snapshot.data!.data() as Map<String, dynamic>;
+        if (snapshot.hasData && snapshot.data != null) {
+          final liveData = snapshot.data!;
           final livePlan =
               (liveData['planTier'] ?? 'free').toString().toLowerCase();
 
@@ -168,7 +164,7 @@ class PropertyCard extends StatelessWidget {
           },
           child: Container(
             width: double.infinity, 
-            height: 300, 
+            height: 350, // ✅ Increased height to safely fit the stacked price and CTA button
             decoration: BoxDecoration(
               color: theme.cardColor,
               borderRadius: BorderRadius.circular(24), // ✅ Modern Apple radius
@@ -281,32 +277,61 @@ class PropertyCard extends StatelessWidget {
                       ),
                     ),
 
-                    // ✅ GLASSMORPHISM RENT / SALE TAG
+                    // ✅ GLASSMORPHISM RENT / SALE & TYPE TAG
                     Positioned(
                       bottom: 10,
                       left: 10,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.6),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.white.withOpacity(0.2)),
-                            ),
-                            child: Text(
-                              property.isForSale ? 'FOR SALE' : 'FOR RENT',
-                              style: GoogleFonts.poppins(
-                                color: Colors.white,
-                                fontSize: 8, 
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.5,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacity(0.6),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.white.withOpacity(0.2)),
+                                ),
+                                child: Text(
+                                  property.isForSale ? 'FOR SALE' : 'FOR RENT',
+                                  style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontSize: 8, 
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: theme.primaryColor.withOpacity(0.85),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.white.withOpacity(0.2)),
+                                ),
+                                child: Text(
+                                  property.type.toUpperCase(),
+                                  style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontSize: 8, 
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
 
@@ -364,16 +389,6 @@ class PropertyCard extends StatelessWidget {
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              property.type.toUpperCase(),
-                              style: GoogleFonts.poppins(
-                                color: theme.primaryColor,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 9, 
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
                             Text(
                               property.title,
                               style: GoogleFonts.poppins(
@@ -468,51 +483,48 @@ class PropertyCard extends StatelessWidget {
                           ],
                         ),
 
-                        // ✅ COMPACT PRICE & BUTTON
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                        // ✅ COMPACT PRICE & BUTTON (STACKED VERTICALLY)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Flexible(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', ''),
-                                    style: GoogleFonts.poppins(
-                                      color: theme.primaryColor,
-                                      fontSize: 15, // Sleek sizing
-                                      fontWeight: FontWeight.w900,
-                                      height: 1.0,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  if (hasValidDiscount)
-                                    Text(
-                                      property.originalPriceDisplay,
-                                      style: GoogleFonts.poppins(
-                                        fontSize: 9, 
-                                        decoration: TextDecoration.lineThrough,
-                                        color: Colors.grey[500],
-                                        height: 1.2,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                ],
+                            // Price Section
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', ''),
+                                style: GoogleFonts.poppins(
+                                  color: theme.primaryColor,
+                                  fontSize: 15, // Smaller font as requested
+                                  fontWeight: FontWeight.w900,
+                                  height: 1.0,
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            if (hasValidDiscount)
+                              Text(
+                                property.originalPriceDisplay,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 10, 
+                                  decoration: TextDecoration.lineThrough,
+                                  color: Colors.grey[500],
+                                  height: 1.2,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            const SizedBox(height: 6),
+                            
+                            // Button Section (Moved below price, smaller width)
                             if (isRented)
                               Container(
+                                width: 90, // Keeping it small (~30%)
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: Colors.red.withOpacity(0.1),
                                   border: Border.all(color: Colors.red.withOpacity(0.3)),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
+                                alignment: Alignment.center,
                                 child: Text(
                                   'Rented',
                                   style: GoogleFonts.poppins(
@@ -523,30 +535,33 @@ class PropertyCard extends StatelessWidget {
                                 ),
                               )
                             else
-                              ElevatedButton(
-                                onPressed: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (context) => PropertyDetailScreen(property: property),
+                              SizedBox(
+                                width: 90, // Small width (~30% relative)
+                                child: ElevatedButton(
+                                  onPressed: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (context) => PropertyDetailScreen(property: property),
+                                      ),
+                                    );
+                                  },
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: theme.primaryColor,
+                                    elevation: 0,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), // Modern Soft Corners
+                                    padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 6), 
+                                    minimumSize: Size.zero,
+                                  ),
+                                  child: Text(
+                                    property.isForSale
+                                        ? context.tr('buy') ?? 'Buy'
+                                        : context.tr('rent') ?? 'Rent',
+                                    style: GoogleFonts.poppins(
+                                      color: Colors.white,
+                                      fontSize: 11, 
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.5,
                                     ),
-                                  );
-                                },
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: theme.primaryColor,
-                                  elevation: 0,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), // ✅ Modern Soft Corners
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8), 
-                                  minimumSize: Size.zero,
-                                ),
-                                child: Text(
-                                  property.isForSale
-                                      ? context.tr('buy') ?? 'Buy'
-                                      : context.tr('rent') ?? 'Rent',
-                                  style: GoogleFonts.poppins(
-                                    color: Colors.white,
-                                    fontSize: 11, 
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 0.5,
                                   ),
                                 ),
                               ),

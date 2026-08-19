@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -30,14 +31,14 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
   // Quick toggle to mark food out of stock without deleting it
   Future<void> _toggleAvailability(String itemId, bool currentStatus) async {
     try {
-      await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('restaurants')
-          .doc(widget.restaurantId)
-          .collection('menuItems')
-          .doc(itemId)
-          .update({'isAvailable': !currentStatus});
+      final response = await HotelApiService().updateMenuItem(
+        itemId: itemId,
+        hotelId: widget.hotelId,
+        restaurantId: widget.restaurantId,
+        updatePayload: {'isAvailable': !currentStatus},
+      );
+      if (!response.isSuccess) throw Exception(response.message);
+      setState(() {}); 
     } catch (e) {
       // ✅ FIX: Alerts the user if the status failed to update due to a network error
       if (!mounted) return;
@@ -51,7 +52,7 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
   }
 
   // 🟢 STORAGE LEAK FIX: Deletes the actual image file from Firebase Storage before deleting the document
-  Future<void> _deleteItem(String itemId) async {
+  Future<void> _deleteItem(String itemId, String? imageUrl) async {
     final confirm = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -73,18 +74,6 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
             ));
 
     if (confirm == true) {
-      final docRef = FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('restaurants')
-          .doc(widget.restaurantId)
-          .collection('menuItems')
-          .doc(itemId);
-
-      // Fetch the document to get the image URL
-      final docSnap = await docRef.get();
-      final imageUrl = docSnap.data()?['imageUrl'] as String?;
-
       // Delete the actual image file from Firebase Storage to stop billing leaks
       if (imageUrl != null && imageUrl.contains('firebasestorage')) {
         try {
@@ -94,8 +83,13 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
         }
       }
 
-      // Delete the database document
-      await docRef.delete();
+      // Delete the database document via Truth API
+      final response = await HotelApiService().deleteMenuItem(
+        itemId: itemId,
+        hotelId: widget.hotelId,
+      );
+      if (!response.isSuccess) throw Exception(response.message);
+      setState(() {});
     }
   }
 
@@ -144,20 +138,16 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
             style: GoogleFonts.poppins(
                 fontWeight: FontWeight.bold, color: Colors.white)),
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(widget.hotelId)
-            .collection('restaurants')
-            .doc(widget.restaurantId)
-            .collection('menuItems')
-            .orderBy('category')
-            .snapshots(),
+      body: FutureBuilder<ApiResponse<List<Map<String, dynamic>>>>(
+        future: HotelApiService().getMenuItems(
+          hotelId: widget.hotelId, 
+          restaurantId: widget.restaurantId
+        ),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+          if (!snapshot.hasData || !snapshot.data!.isSuccess || snapshot.data!.data == null || snapshot.data!.data!.isEmpty) {
             return Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -178,15 +168,15 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
             );
           }
 
-          final docs = snapshot.data!.docs;
+          final docs = snapshot.data!.data!;
 
           // FIX: Safely group the documents by category in memory FIRST
-          final Map<String, List<QueryDocumentSnapshot>> groupedItems = {};
+          final Map<String, List<Map<String, dynamic>>> groupedItems = {};
           for (var doc in docs) {
-            final category = (doc.data() as Map<String, dynamic>)['category'] ??
-                'Uncategorized';
-            if (!groupedItems.containsKey(category))
+            final category = doc['category'] ?? 'Uncategorized';
+            if (!groupedItems.containsKey(category)) {
               groupedItems[category] = [];
+            }
             groupedItems[category]!.add(doc);
           }
 
@@ -215,7 +205,7 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
                   // Render all items for this category safely
                   ...categoryDocs
                       .map((doc) => _buildMenuItemCard(
-                          doc.id, doc.data() as Map<String, dynamic>, theme))
+                          (doc['_id'] ?? doc['id']).toString(), doc, theme))
                       .toList(),
                 ],
               );
@@ -321,7 +311,7 @@ class _ManageMenuScreenState extends State<ManageMenuScreen> {
                               ),
                               const SizedBox(width: 12),
                               GestureDetector(
-                                onTap: () => _deleteItem(itemId),
+                                onTap: () => _deleteItem(itemId, data['imageUrl']),
                                 child: const Icon(Icons.delete_outline,
                                     size: 20, color: Colors.red),
                               ),
@@ -390,57 +380,107 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
   final _formKey = GlobalKey<FormState>();
   bool _isLoading = false;
 
+  // 1. Menu Assignment
+  String _menuSection = 'Main Menu';
+  String _selectedCategory = 'Main Course';
+
+  // 2. Item Info
   final _nameCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
+  final _comparePriceCtrl = TextEditingController();
+  String _currency = 'USD';
 
-  String _selectedCategory = 'Mains';
-  final List<String> _categories = [
-    'Starters',
-    'Mains',
-    'Desserts',
-    'Drinks',
-    'Sides',
-    'Specials'
-  ];
-
+  // 3. Preparation
+  final _prepTimeCtrl = TextEditingController(text: '20');
   bool _isAvailable = true;
+  String _availabilitySchedule = 'All day';
 
-  // ADDED: Hotel Menu Context
-  final _prepTimeCtrl = TextEditingController();
-  final List<String> _availableDietaryTags = [
-    'Vegan',
-    'Vegetarian',
-    'Gluten-Free',
-    'Contains Nuts',
-    'Spicy',
-    'Dairy-Free'
-  ];
-  final Set<String> _selectedDietaryTags = {};
+  // 4. Ordering Options
+  List<String> _availableFor = ['Dine-in', 'Room Service', 'Takeaway', 'Public Orders'];
+  bool _roomServiceSamePrice = true;
+  final _roomServicePriceCtrl = TextEditingController();
+  final _minimumOrderCtrl = TextEditingController();
 
+  // 5. Food Info
+  List<String> _dietaryInfo = [];
+  List<String> _allergens = [];
+  String _spiceLevel = 'Not spicy';
+  String _portion = 'Regular';
+
+  // 6. Customization
+  bool _allowCustomization = false;
+  List<Map<String, dynamic>> _addons = [];
+  List<Map<String, dynamic>> _requiredChoices = [];
+
+  // 7. Kitchen Info
+  String _kitchenCategory = 'Main Kitchen';
+  final _prepNotesCtrl = TextEditingController();
+
+  // 8. Photo
   File? _imageFile;
   String? _existingImageUrl;
+  List<String> _additionalPhotos = [];
   final ImagePicker _picker = ImagePicker();
+
+  // 9. Visibility
+  String _status = 'Available';
+  bool _isFeatured = false;
 
   @override
   void initState() {
     super.initState();
     if (widget.existingData != null) {
-      _nameCtrl.text = widget.existingData!['name'] ?? '';
-      _descCtrl.text = widget.existingData!['description'] ?? '';
-      _priceCtrl.text = widget.existingData!['price']?.toString() ?? '';
-      _isAvailable = widget.existingData!['isAvailable'] ?? true;
-      _existingImageUrl = widget.existingData!['imageUrl'];
-      _prepTimeCtrl.text =
-          widget.existingData!['prepTimeMinutes']?.toString() ?? '';
-      if (widget.existingData!['dietaryTags'] != null) {
-        _selectedDietaryTags
-            .addAll(List<String>.from(widget.existingData!['dietaryTags']));
+      final data = widget.existingData!;
+      
+      // 1. Menu Assignment
+      _menuSection = data['menuSection'] ?? 'Main Menu';
+      _selectedCategory = data['category'] ?? 'Main Course';
+      
+      // 2. Item Info
+      _nameCtrl.text = data['name'] ?? '';
+      _descCtrl.text = data['description'] ?? '';
+      _priceCtrl.text = data['price']?.toString() ?? '';
+      _comparePriceCtrl.text = data['comparePrice']?.toString() ?? '';
+      _currency = data['currency'] ?? 'USD';
+
+      // 3. Preparation
+      _prepTimeCtrl.text = data['prepTimeMinutes']?.toString() ?? '20';
+      _isAvailable = data['isAvailable'] ?? true;
+      _availabilitySchedule = data['availabilitySchedule'] ?? 'All day';
+
+      // 4. Ordering Options
+      _availableFor = List<String>.from(data['availableFor'] ?? ['Dine-in', 'Room Service', 'Takeaway', 'Public Orders']);
+      _roomServiceSamePrice = data['roomServiceSamePrice'] ?? true;
+      _roomServicePriceCtrl.text = data['roomServicePrice']?.toString() ?? '';
+      _minimumOrderCtrl.text = data['minimumOrder']?.toString() ?? '';
+
+      // 5. Food Info
+      _dietaryInfo = List<String>.from(data['dietaryInfo'] ?? []);
+      _allergens = List<String>.from(data['allergens'] ?? []);
+      _spiceLevel = data['spiceLevel'] ?? 'Not spicy';
+      _portion = data['portion'] ?? 'Regular';
+
+      // 6. Customization
+      _allowCustomization = data['allowCustomization'] ?? false;
+      if (data['addons'] != null) {
+        _addons = List<Map<String, dynamic>>.from(data['addons']);
+      }
+      if (data['requiredChoices'] != null) {
+        _requiredChoices = List<Map<String, dynamic>>.from(data['requiredChoices']);
       }
 
-      if (_categories.contains(widget.existingData!['category'])) {
-        _selectedCategory = widget.existingData!['category'];
-      }
+      // 7. Kitchen Info
+      _kitchenCategory = data['kitchenCategory'] ?? 'Main Kitchen';
+      _prepNotesCtrl.text = data['prepNotes'] ?? '';
+
+      // 8. Photo
+      _existingImageUrl = data['imageUrl'];
+      _additionalPhotos = List<String>.from(data['additionalPhotos'] ?? []);
+
+      // 9. Visibility
+      _status = data['status'] ?? 'Available';
+      _isFeatured = data['isFeatured'] ?? false;
     }
   }
 
@@ -488,30 +528,70 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
       }
 
       final itemData = {
+        // 1. Menu Assignment
+        'menuSection': _menuSection,
+        'category': _selectedCategory,
+
+        // 2. Item Info
         'name': _nameCtrl.text.trim(),
         'description': _descCtrl.text.trim(),
         'price': double.tryParse(_priceCtrl.text.trim()) ?? 0.0,
-        'category': _selectedCategory,
+        'comparePrice': double.tryParse(_comparePriceCtrl.text.trim()) ?? '',
+        'currency': _currency,
+
+        // 3. Preparation
+        'prepTimeMinutes': int.tryParse(_prepTimeCtrl.text.trim()) ?? 20,
         'isAvailable': _isAvailable,
-        'prepTimeMinutes':
-            int.tryParse(_prepTimeCtrl.text.trim()) ?? 0, // ADDED
-        'dietaryTags': _selectedDietaryTags.toList(), // ADDED
+        'availabilitySchedule': _availabilitySchedule,
+
+        // 4. Ordering Options
+        'availableFor': _availableFor,
+        'roomServiceSamePrice': _roomServiceSamePrice,
+        'roomServicePrice': double.tryParse(_roomServicePriceCtrl.text.trim()) ?? '',
+        'minimumOrder': int.tryParse(_minimumOrderCtrl.text.trim()) ?? '',
+
+        // 5. Food Info
+        'dietaryInfo': _dietaryInfo,
+        'allergens': _allergens,
+        'spiceLevel': _spiceLevel,
+        'portion': _portion,
+
+        // 6. Customization
+        'allowCustomization': _allowCustomization,
+        'addons': _addons,
+        'requiredChoices': _requiredChoices,
+
+        // 7. Kitchen Info
+        'kitchenCategory': _kitchenCategory,
+        'prepNotes': _prepNotesCtrl.text.trim(),
+
+        // 8. Photo
         'imageUrl': imageUrl ?? '',
-        'updatedAt': FieldValue.serverTimestamp(),
+        'additionalPhotos': _additionalPhotos,
+
+        // 9. Visibility
+        'status': _status,
+        'isFeatured': _isFeatured,
       };
 
-      final collection = FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('restaurants')
-          .doc(widget.restaurantId)
-          .collection('menuItems');
-
+      ApiResponse response;
       if (widget.itemId == null) {
-        itemData['createdAt'] = FieldValue.serverTimestamp();
-        await collection.add(itemData);
+        response = await HotelApiService().createMenuItem(
+          hotelId: widget.hotelId,
+          restaurantId: widget.restaurantId,
+          menuItemPayload: itemData,
+        );
       } else {
-        await collection.doc(widget.itemId).update(itemData);
+        response = await HotelApiService().updateMenuItem(
+          itemId: widget.itemId!,
+          hotelId: widget.hotelId,
+          restaurantId: widget.restaurantId,
+          updatePayload: itemData,
+        );
+      }
+
+      if (!response.isSuccess) {
+        throw Exception(response.message);
       }
 
       if (mounted) Navigator.pop(context);
@@ -606,32 +686,77 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
                     ),
                     const SizedBox(height: 32),
 
-                    // Category Dropdown
-                    Text("Category",
-                        style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: Colors.grey)),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      decoration: BoxDecoration(
-                          color: isDark ? Colors.grey[900] : Colors.grey[50],
-                          borderRadius: BorderRadius.circular(16)),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          isExpanded: true,
-                          value: _selectedCategory,
-                          dropdownColor: theme.cardColor,
-                          items: _categories
-                              .map((c) => DropdownMenuItem(
-                                  value: c,
-                                  child: Text(c, style: GoogleFonts.poppins())))
-                              .toList(),
-                          onChanged: (val) =>
-                              setState(() => _selectedCategory = val!),
+                    // Section & Category Dropdowns
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text("Menu Section",
+                                  style: GoogleFonts.poppins(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: Colors.grey)),
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                decoration: BoxDecoration(
+                                    color: isDark ? Colors.grey[900] : Colors.grey[50],
+                                    borderRadius: BorderRadius.circular(16)),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    isExpanded: true,
+                                    value: _menuSection,
+                                    dropdownColor: theme.cardColor,
+                                    items: ['Breakfast', 'Lunch', 'Dinner', 'Drinks', 'Desserts', 'Kids Menu', 'Room Service', 'Specials', 'Main Menu']
+                                        .map((c) => DropdownMenuItem(
+                                            value: c,
+                                            child: Text(c, style: GoogleFonts.poppins(fontSize: 14))))
+                                        .toList(),
+                                    onChanged: (val) =>
+                                        setState(() => _menuSection = val!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text("Category",
+                                  style: GoogleFonts.poppins(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: Colors.grey)),
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                decoration: BoxDecoration(
+                                    color: isDark ? Colors.grey[900] : Colors.grey[50],
+                                    borderRadius: BorderRadius.circular(16)),
+                                child: DropdownButtonHideUnderline(
+                                  child: DropdownButton<String>(
+                                    isExpanded: true,
+                                    value: _selectedCategory,
+                                    dropdownColor: theme.cardColor,
+                                    items: ['Starters', 'Main Course', 'Seafood', 'Meat', 'Chicken', 'Pasta', 'Rice', 'Pizza', 'Burgers', 'Salad', 'Dessert', 'Drinks', 'Coffee', 'Other']
+                                        .map((c) => DropdownMenuItem(
+                                            value: c,
+                                            child: Text(c, style: GoogleFonts.poppins(fontSize: 14))))
+                                        .toList(),
+                                    onChanged: (val) =>
+                                        setState(() => _selectedCategory = val!),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 20),
 
@@ -655,7 +780,7 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
                         isNumber: true),
                     const SizedBox(height: 24),
 
-                    Text("Dietary & Allergen Tags",
+                    Text("Dietary Information",
                         style: GoogleFonts.poppins(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
@@ -664,8 +789,8 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: _availableDietaryTags.map((tag) {
-                        final isSelected = _selectedDietaryTags.contains(tag);
+                      children: ['Vegetarian', 'Vegan', 'Halal', 'Gluten-free', 'Dairy-free', 'Nut-free'].map((tag) {
+                        final isSelected = _dietaryInfo.contains(tag);
                         return FilterChip(
                           label: Text(tag,
                               style: GoogleFonts.poppins(
@@ -681,8 +806,41 @@ class _AddEditMenuItemSheetState extends State<AddEditMenuItemSheet> {
                           backgroundColor:
                               isDark ? Colors.grey[800] : Colors.grey[200],
                           onSelected: (bool selected) => setState(() => selected
-                              ? _selectedDietaryTags.add(tag)
-                              : _selectedDietaryTags.remove(tag)),
+                              ? _dietaryInfo.add(tag)
+                              : _dietaryInfo.remove(tag)),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 16),
+
+                    Text("Allergens",
+                        style: GoogleFonts.poppins(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: Colors.grey)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: ['Milk', 'Eggs', 'Fish', 'Shellfish', 'Peanuts', 'Tree nuts', 'Wheat / Gluten', 'Soy', 'Other'].map((tag) {
+                        final isSelected = _allergens.contains(tag);
+                        return FilterChip(
+                          label: Text(tag,
+                              style: GoogleFonts.poppins(
+                                  fontSize: 12,
+                                  color: isSelected
+                                      ? Colors.white
+                                      : (isDark
+                                          ? Colors.white
+                                          : Colors.black))),
+                          selected: isSelected,
+                          selectedColor: Colors.red[400],
+                          checkmarkColor: Colors.white,
+                          backgroundColor:
+                              isDark ? Colors.grey[800] : Colors.grey[200],
+                          onSelected: (bool selected) => setState(() => selected
+                              ? _allergens.add(tag)
+                              : _allergens.remove(tag)),
                         );
                       }).toList(),
                     ),

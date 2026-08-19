@@ -26,7 +26,6 @@ import 'package:guriup/src/features/propert/provider/filter_provider.dart';
 import 'package:guriup/src/features/propert/provider/notification_provider.dart';
 import 'package:guriup/src/features/propert/screens/notify.dart';
 import 'package:guriup/src/features/propert/screens/search_screen.dart'; // Added Search Screen Import
-import 'package:guriup/src/features/widgets/property_card.dart';
 import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 import 'package:guriup/src/features/widgets/filter_sheet.dart';
 //import 'package:guriup/src/features/profile/agents/profile.dart';
@@ -81,9 +80,12 @@ class Home2State extends State<Home2>
 
   void _buildCachedStreams({LocationResult? location}) {
     final loc = location ?? _selectedLocation;
+    // ✅ Extract the most specific exact location selected to filter data
+    final exactLocation = loc?.district ?? loc?.city ?? loc?.country;
+    
     // ✅ Call the new ApiService instead of Firestore
-    _slideshowFuture = ApiService.getProperties(city: loc?.city, limit: 10);
-    _featuredFuture = ApiService.getProperties(city: loc?.city, limit: 10);
+    _slideshowFuture = ApiService.getProperties(city: exactLocation, limit: 10);
+    _featuredFuture = ApiService.getProperties(city: exactLocation, limit: 10);
     _agentsFuture = ApiService.getAgents(limit: 20);
   }
 
@@ -147,9 +149,12 @@ class Home2State extends State<Home2>
     try {
       final int targetLimit = loadMore ? _latestProperties.length + _loadMoreLimit : _initialLimit;
       
+      // ✅ Extract the most specific exact location selected to filter data
+      final exactLocation = _selectedLocation?.district ?? _selectedLocation?.city ?? _selectedLocation?.country;
+      
       // ✅ Fetch from ApiService instead of Firestore
       final fetchedProperties = await ApiService.getProperties(
-        city: _selectedLocation?.city,
+        city: exactLocation,
         limit: targetLimit,
       );
 
@@ -201,12 +206,114 @@ class Home2State extends State<Home2>
     );
   }
 
-  // Helper to Navigate to Search with Intent
-  void _navigateToSearch({String mode = 'default'}) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => SearchScreen(initialMode: mode)),
+  // ✅ NEW: Helper to open the Search Popup directly on Home
+  Future<void> _showSearchPopup() async {
+    final theme = Theme.of(context);
+    final keyword = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        final TextEditingController searchCtrl = TextEditingController();
+        return Dialog(
+          backgroundColor: theme.cardColor,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr('search_properties') ?? 'Search Properties',
+                  style: GoogleFonts.poppins(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: theme.textTheme.bodyLarge?.color,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: searchCtrl,
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (val) => Navigator.pop(context, val),
+                  decoration: InputDecoration(
+                    hintText: context.tr('search_placeholder') ?? 'e.g. Villa, Pool, Downtown...',
+                    hintStyle: GoogleFonts.poppins(color: Colors.grey[500], fontSize: 14),
+                    prefixIcon: Icon(Icons.search_rounded, color: theme.primaryColor),
+                    filled: true,
+                    fillColor: theme.scaffoldBackgroundColor,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(
+                        context.tr('cancel') ?? 'Cancel',
+                        style: GoogleFonts.poppins(color: Colors.grey[600], fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pop(context, searchCtrl.text),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: theme.primaryColor,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                        elevation: 0,
+                      ),
+                      child: Text(
+                        context.tr('search') ?? 'Search',
+                        style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
+
+    if (keyword != null && keyword.trim().isNotEmpty) {
+      if (mounted) {
+        final provider = Provider.of<FilterProvider>(context, listen: false);
+        provider.performSearch(keyword.trim());
+        provider.changeTab(0); // ✅ FIX: Forces the tab to stay on Home
+        
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const SearchScreen()),
+        );
+      }
+    }
+  }
+
+  // ✅ NEW: Helper to open the Filter Sheet directly on Home
+  Future<void> _openFilterSheet() async {
+    Provider.of<FilterProvider>(context, listen: false).startEditingFilters();
+    final applied = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const FilterSheet(),
+    );
+
+    // If the user clicked "Show Results" in the filter sheet, it returns true
+    if (applied == true && mounted) {
+      Provider.of<FilterProvider>(context, listen: false).changeTab(0); // ✅ FIX: Prevents tab jump
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (context) => const SearchScreen()),
+      );
+    }
   }
 
   @override
@@ -214,9 +321,11 @@ class Home2State extends State<Home2>
     super.build(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    
+    // Now the background will use the exact same color as your cards!
     final bgColor = isDark
         ? Colors.black
-        : const Color(0xFFF2F4F7); // Sleek 85% modern off-white
+        : theme.cardColor;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle(
@@ -297,7 +406,7 @@ class Home2State extends State<Home2>
                 _buildFeaturedPropertiesSliver(theme),
 
                 // 6. VERIFIED AGENTS
-                const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                const SliverToBoxAdapter(child: SizedBox(height: 18)), // ✅ Increased space before Verified Agents
                 _buildSectionHeaderSliver(
                   context.tr('verified_agents') ?? 'Verified Agents',
                   onViewAll: () {
@@ -389,10 +498,13 @@ class Home2State extends State<Home2>
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        _selectedLocation?.district ??
-                            _selectedLocation?.city ??
-                            context.tr('all_locations') ??
-                            'All Locations',
+                        formatCityDisplay(
+                          _selectedLocation?.district ??
+                              _selectedLocation?.city ??
+                              _selectedLocation?.country ??
+                              context.tr('all_locations') ??
+                              'All Locations'
+                        ),
                         style: GoogleFonts.poppins(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -527,7 +639,7 @@ class Home2State extends State<Home2>
           children: [
             Expanded(
               child: GestureDetector(
-                onTap: _navigateToSearch, // Directly pushes search screen
+                onTap: _showSearchPopup, // ✅ Opens the typing popup directly on Home
                 child: Container(
                   height: 55,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -562,7 +674,7 @@ class Home2State extends State<Home2>
             ),
             const SizedBox(width: 12),
             GestureDetector(
-              onTap: _navigateToSearch, // Go to search screen even for filters
+              onTap: _openFilterSheet, // ✅ Opens the Filter Sheet directly on Home
               child: Container(
                 height: 55,
                 width: 55,
@@ -802,8 +914,8 @@ class Home2State extends State<Home2>
                 return Padding(
                   padding: const EdgeInsets.only(right: 12.0),
                   child: SizedBox(
-                    // ✅ 40% width fits 2 cards + ~10% of the 3rd card to indicate scrollability
-                    width: MediaQuery.of(context).size.width * 0.40,
+                    // ✅ Expanded width: 48% fits 2 cards almost fully, leaving ~4% for the 3rd card to peek
+                    width: MediaQuery.of(context).size.width * 0.48,
                     child: PropertyCard(property: featuredProperties[index]),
                   ),
                 );
@@ -956,7 +1068,7 @@ class Home2State extends State<Home2>
             // --- FIX: N+1 BILLING TRAP REMOVED ---
             // Relying on the static document field to save thousands of aggregate reads.
             Text(
-              "${data['totalListings'] ?? 0} $propertiesText",
+              "${data['uploadedProperties'] ?? data['totalProperties'] ?? data['totalListings'] ?? 0} $propertiesText",
               style: GoogleFonts.poppins(
                 fontSize: 11,
                 color: Colors.grey[500],
@@ -1025,11 +1137,14 @@ class Home2State extends State<Home2>
       return SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         sliver: SliverGrid(
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
+          // ✨ MODERN UPDATE: Smart responsive height based on device width
+          gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 320,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
-            childAspectRatio: 0.65, // Tall enough to fit the content
+            childAspectRatio: MediaQuery.of(context).size.width < 320 
+                ? 1.15 // Very small phones (1 column) -> squarer card
+                : (MediaQuery.of(context).size.width < 400 ? 0.72 : 0.85), // Narrow phones (2 columns) get much taller cards to prevent squishing
           ),
           delegate: SliverChildBuilderDelegate(
             (context, index) => const SkeletonPropertyCard(),
@@ -1058,12 +1173,14 @@ class Home2State extends State<Home2>
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       sliver: SliverGrid(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
+        // ✨ MODERN UPDATE: Smart responsive height based on device width
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 320,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
-          childAspectRatio:
-              0.65, // Dynamically calculates height based on width
+          childAspectRatio: MediaQuery.of(context).size.width < 320 
+              ? 1.15 // Very small phones (1 column) -> squarer card
+              : (MediaQuery.of(context).size.width < 400 ? 0.72 : 0.85), // Narrow phones (2 columns) get much taller cards to prevent squishing
         ),
         delegate: SliverChildBuilderDelegate((context, index) {
           return Container(
@@ -1078,7 +1195,7 @@ class Home2State extends State<Home2>
                   ),
               ],
             ),
-            // ✅ NOW IN A GRID!
+            // ✅ NOW RESPONSIVE AND AUTO-FITTING
             child: LatestPropertyCard(property: _latestProperties[index]),
           );
         }, childCount: _latestProperties.length),

@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:guriup/src/features/hotels/hotelview.dart';
+import 'package:guriup/src/features/propert/provider/filter_provider.dart';
+import 'package:guriup/src/features/propert/provider/filtertwo.dart';
 import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:smooth_page_indicator/smooth_page_indicator.dart';
@@ -17,7 +19,7 @@ import 'package:guriup/src/features/propert/provider/notification_provider.dart'
 import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 
 import 'package:guriup/src/features/hotels/listing_card.dart';
-import 'package:guriup/src/features/hotels/model/latest_hotel_card.dart';
+import 'package:guriup/src/features/hotels/model/feaurednew.dart';
 import 'package:guriup/src/features/hotels/models/hotel_card.dart'
     hide HotelCard;
 import 'package:guriup/src/features/hotels/models/hotel_filter.dart';
@@ -109,13 +111,33 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
   @override
   bool get wantKeepAlive => true;
 
+  // 👇 PASTE THIS ENTIRE MISSING INITSTATE BLOCK 👇
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    
+    // 1. Listen for global location changes
+    Provider.of<LocationFilterProvider>(context, listen: false)
+        .addListener(_onSharedLocationChanged);
+
+    // 2. Actually command the app to fetch the missing data!
+    _fetchPremiumHotelIdsForSliders();
     _fetchLatestHotels();
-    _fetchPremiumHotelIdsForSliders(); // ✅ Fetch independent premium IDs
     _startSlideshowTimer();
+  }
+  // 👆 END OF PASTED BLOCK 👆
+
+  @override
+  void _onSharedLocationChanged() {
+    final loc =
+        Provider.of<LocationFilterProvider>(context, listen: false).selectedLocation;
+    if (loc?.city != _selectedLocation?.city ||
+        loc?.country != _selectedLocation?.country ||
+        loc?.district != _selectedLocation?.district) {
+      setState(() => _selectedLocation = loc);
+      _fetchLatestHotels(loadMore: false);
+    }
   }
 
   String? _lastFirebaseError;
@@ -158,7 +180,9 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
   }
 
   @override
-  void dispose() {
+ void dispose() {
+    Provider.of<LocationFilterProvider>(context, listen: false)
+        .removeListener(_onSharedLocationChanged);
     WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     _scrollController.dispose();
@@ -206,8 +230,10 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
   Future<void> _openLocationSelector() async {
     final LocationResult? result = await LocationSelectorSheet.show(context);
     if (result != null) {
-      setState(() => _selectedLocation = result);
-      _fetchLatestHotels(loadMore: false);
+      // ✅ Push to the shared provider — _onSharedLocationChanged() handles
+      // updating local state and refetching, and every other screen hears it too.
+      Provider.of<LocationFilterProvider>(context, listen: false)
+          .setLocation(result);
     }
   }
 
@@ -348,21 +374,20 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
   }
 
   // ✅ FIX 3: Deep Linking Helper for Rooms & Restaurants
-  Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
+Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => const Center(child: CircularProgressIndicator()),
     );
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(hotelId)
-          .get();
+      // ✅ FIX: Replaced Firestore query with API fetch
+      final response = await _apiService.getHotelById(hotelId);
       if (mounted) Navigator.pop(context); // Close loading
 
-      if (doc.exists) {
-        final hotel = Hotel.fromFirestore(doc);
+      if (response.isSuccess && response.data != null) {
+        // Pass it through FakeDocumentSnapshot so Hotel.fromFirestore parses it correctly
+        final hotel = Hotel.fromFirestore(FakeDocumentSnapshot(response.data!));
         if (mounted) {
           Navigator.push(
               context,
@@ -383,13 +408,12 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
       debugPrint("Error fetching hotel: $e");
     }
   }
-
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final bgColor = isDark ? Colors.black : Colors.grey[50]!;
+    final bgColor = isDark ? Colors.black : theme.cardColor;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: theme.platform == TargetPlatform.android
@@ -398,9 +422,16 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
               statusBarIconBrightness: Brightness.light,
             )
           : const SystemUiOverlayStyle(), // ✅ iOS is ignored here
-      child: Scaffold(
-        backgroundColor: bgColor,
-        body: SafeArea(
+      child: GestureDetector(
+        onTap: () {
+               FocusScopeNode currentFocus = FocusScope.of(context);
+          if (!currentFocus.hasPrimaryFocus && currentFocus.hasFocus) {
+            FocusManager.instance.primaryFocus?.unfocus();
+          }
+        },
+        child: Scaffold(
+          backgroundColor: bgColor,
+          body: SafeArea(
           top: false,
           bottom: false,
           child: RefreshIndicator(
@@ -442,12 +473,12 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                   // onViewAll Temporarily disabled pending ViewAllHotelsPage API migration
                 ),
                 const SliverToBoxAdapter(
-                    child: SizedBox(height: 8)), // ✅ FIX 1: Reduced gap
+                     child: SizedBox(height: 8)), // ✅ FIX 1: Reduced gap
                 _buildFeaturedHotelsSliver(theme),
 
                 // 4. BIG FEATURED ROOMS SLIDESHOW
                 const SliverToBoxAdapter(
-                    child: SizedBox(height: 16)), // ✅ FIX 1: Reduced gap
+                    child: SizedBox(height: 18)), // ✅ Increased space before Featured Rooms
                 _buildSectionHeaderSliver(
                     context.tr('featured_rooms') ?? 'Featured Rooms'),
                 const SliverToBoxAdapter(
@@ -480,7 +511,8 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
             ),
           ),
         ),
-      ), // ✅ Added the missing closing parenthesis for the Scaffold
+      ), // ✅ Closes Scaffold
+      ), // ✅ Closes the new GestureDetector
     ); // ✅ Closes the AnnotatedRegion
   }
 
@@ -867,7 +899,7 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                       itemBuilder: (context, index) {
                         final data = rooms[index];
 
-                        // ✅ BULLETPROOF PARSING: Prevents UI from crashing due to Type Exceptions
+                        // ✅ BULLETPROOF PARSING
                         final List<dynamic> rawImages =
                             data['images'] is List ? data['images'] : [];
                         final String imgUrl = rawImages.isNotEmpty
@@ -883,15 +915,15 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                             : 0;
 
                         int guests = 2;
-                        if (data['adults'] is num)
+                        if (data['adults'] is num) {
                           guests = (data['adults'] as num).toInt();
-                        else if (data['maxGuests'] is num)
+                        } else if (data['maxGuests'] is num) {
                           guests = (data['maxGuests'] as num).toInt();
+                        }
 
                         final String roomType =
                             (data['maxOccupancy'] ?? 'Double Bed').toString();
 
-                        // ✅ FIX: Safely handles both Maps (room_model.dart) and Lists
                         String topAmenity = 'Free WiFi';
                         if (data['features'] is Map &&
                             (data['features'] as Map).isNotEmpty) {
@@ -905,6 +937,7 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
 
                         final String hotelId =
                             data['injectedHotelId'].toString();
+                        final isDark = theme.brightness == Brightness.dark;
 
                         return GestureDetector(
                           onTap: () {
@@ -914,11 +947,11 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                           },
                           child: Container(
                             margin: const EdgeInsets.symmetric(horizontal: 20),
+                            padding: const EdgeInsets.all(6.0),
                             decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(24),
-                              image: DecorationImage(
-                                  image: CachedNetworkImageProvider(imgUrl),
-                                  fit: BoxFit.cover),
+                              color: theme.cardColor,
+                              borderRadius: BorderRadius.circular(30),
+                              border: Border.all(color: theme.primaryColor, width: 1.5),
                               boxShadow: [
                                 BoxShadow(
                                     color: Colors.black.withOpacity(0.15),
@@ -926,132 +959,134 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                                     offset: const Offset(0, 8))
                               ],
                             ),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(24),
-                                gradient: LinearGradient(
-                                    colors: [
-                                      Colors.transparent,
-                                      Colors.black.withOpacity(0.9)
-                                    ],
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    stops: const [0.3, 1.0]),
-                              ),
-                              padding: const EdgeInsets.all(20),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 6),
-                                    decoration: BoxDecoration(
-                                        color:
-                                            theme.primaryColor.withOpacity(0.9),
-                                        borderRadius: BorderRadius.circular(8)),
-                                    child: Text(
-                                      hotelName.toUpperCase(),
-                                      style: GoogleFonts.poppins(
-                                          color: Colors.white,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          letterSpacing: 1.2),
-                                    ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(24),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  image: DecorationImage(
+                                      image: CachedNetworkImageProvider(imgUrl),
+                                      fit: BoxFit.cover),
+                                ),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                        colors: [
+                                          Colors.transparent,
+                                          Colors.black.withOpacity(0.9)
+                                        ],
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        stops: const [0.3, 1.0]),
                                   ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    roomName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.poppins(
-                                        color: Colors.white,
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.bold),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Row(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      const Icon(Icons.people,
-                                          color: Colors.white70, size: 14),
-                                      const SizedBox(width: 4),
-                                      Text('$guests Guests',
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 6),
+                                        decoration: BoxDecoration(
+                                            color: theme.primaryColor.withOpacity(0.9),
+                                            borderRadius: BorderRadius.circular(8)),
+                                        child: Text(
+                                          hotelName.toUpperCase(),
                                           style: GoogleFonts.poppins(
-                                              color: Colors.white70,
-                                              fontSize: 12)),
-                                      const SizedBox(width: 12),
-                                      const Icon(Icons.king_bed,
-                                          color: Colors.white70, size: 14),
-                                      const SizedBox(width: 4),
-                                      Text(roomType,
-                                          style: GoogleFonts.poppins(
-                                              color: Colors.white70,
-                                              fontSize: 12)),
-                                      const SizedBox(width: 12),
-                                      const Icon(Icons.star,
-                                          color: Colors.amber, size: 14),
-                                      const SizedBox(width: 4),
-                                      Expanded(
-                                        child: Text(topAmenity,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: GoogleFonts.poppins(
-                                                color: Colors.white70,
-                                                fontSize: 12)),
+                                              color: Colors.white,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold,
+                                              letterSpacing: 1.2),
+                                        ),
                                       ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        roomName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.poppins(
+                                            color: Colors.white,
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.bold),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Row(
                                         children: [
-                                          Text('Price',
+                                          const Icon(Icons.people, color: Colors.white70, size: 14),
+                                          const SizedBox(width: 4),
+                                          Text('$guests Guests',
                                               style: GoogleFonts.poppins(
-                                                  color: Colors.white54,
-                                                  fontSize: 10)),
-                                          Text(
-                                            '\$$price / night',
-                                            style: GoogleFonts.poppins(
-                                                color: Colors.white,
-                                                fontSize: 20,
-                                                fontWeight: FontWeight.bold),
+                                                  color: Colors.white70,
+                                                  fontSize: 12)),
+                                          const SizedBox(width: 12),
+                                          const Icon(Icons.king_bed, color: Colors.white70, size: 14),
+                                          const SizedBox(width: 4),
+                                          Text(roomType,
+                                              style: GoogleFonts.poppins(
+                                                  color: Colors.white70,
+                                                  fontSize: 12)),
+                                          const SizedBox(width: 12),
+                                          const Icon(Icons.star, color: Colors.amber, size: 14),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: Text(topAmenity,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: GoogleFonts.poppins(
+                                                    color: Colors.white70,
+                                                    fontSize: 12)),
                                           ),
                                         ],
                                       ),
-                                      ElevatedButton(
-                                        onPressed: () {
-                                          if (hotelId.isNotEmpty) {
-                                            _navigateToHotelTab(hotelId, 1);
-                                          }
-                                        },
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: theme.primaryColor,
-                                          shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(12)),
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 24, vertical: 12),
-                                          elevation: 0,
-                                        ),
-                                        child: Text('Book Now',
-                                            style: GoogleFonts.poppins(
-                                                color: Colors.white,
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.bold)),
-                                      )
+                                      const SizedBox(height: 16),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text('Price',
+                                                  style: GoogleFonts.poppins(
+                                                      color: Colors.white54,
+                                                      fontSize: 10)),
+                                              Text(
+                                                '\$$price / night',
+                                                style: GoogleFonts.poppins(
+                                                    color: Colors.white,
+                                                    fontSize: 20,
+                                                    fontWeight: FontWeight.bold),
+                                              ),
+                                            ],
+                                          ),
+                                          ElevatedButton(
+                                            onPressed: () {
+                                              if (hotelId.isNotEmpty) {
+                                                _navigateToHotelTab(hotelId, 1);
+                                              }
+                                            },
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: theme.primaryColor,
+                                              shape: RoundedRectangleBorder(
+                                                  borderRadius: BorderRadius.circular(12)),
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 24, vertical: 12),
+                                              elevation: 0,
+                                            ),
+                                            child: Text('Book Noww ',
+                                                style: GoogleFonts.poppins(
+                                                    color: Colors.white,
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.bold)),
+                                          )
+                                        ],
+                                      ),
                                     ],
                                   ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
+                                ), // Close Gradient Container
+                              ), // Close Image Container
+                            ), // Close ClipRRect
+                          ), // Close Outer Padded Container
+                        ); // Close GestureDetector
                       },
                     ),
                     Positioned(
@@ -1127,98 +1162,107 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
   // ======================================================================
   // 5. FEATURED RESTAURANTS SLIDER
   // ======================================================================
+// ======================================================================
+  // 5. FEATURED RESTAURANTS SLIDER
+  // ======================================================================
   Widget _buildFeaturedRestaurantsSlider(ThemeData theme) {
-    // ✅ Independent background fetch guarantees this works even if latestHotels is empty
     if (_premiumHotelIdsForSliders.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
 
-    Query query = FirebaseFirestore.instance
-        .collectionGroup('restaurants')
-        .where('hotelId', whereIn: _premiumHotelIdsForSliders)
-        .limit(12);
+    // ✅ FIX: Parallel API fetches replacing CollectionGroup
+    Future<List<Map<String, dynamic>>> fetchPremiumRestaurants() async {
+      List<Map<String, dynamic>> allRestaurants = [];
+      for (String hId in _premiumHotelIdsForSliders.take(5)) {
+        try {
+          final res = await _apiService.getRestaurants(hId);
+          if (res.isSuccess && res.data != null) {
+            for (var r in res.data!) {
+              if (r['status'] == 'active') allRestaurants.add(r);
+            }
+          }
+        } catch (e) {
+          debugPrint("Failed fetching restaurants for $hId: $e");
+        }
+      }
+      allRestaurants.shuffle();
+      return allRestaurants.take(6).toList();
+    }
 
     return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 285, // ✅ Increased height for modern, larger cards
-        child: StreamBuilder<QuerySnapshot>(
-          stream: query.snapshots(),
-          builder: (context, snapshot) {
-            // ✅ FIX: Catch silent Firestore Index errors and trigger your magic link popup!
-            if (snapshot.hasError) {
-              WidgetsBinding.instance.addPostFrameCallback(
-                  (_) => _handleFirebaseError(snapshot.error));
-              return const SizedBox(
-                  height: 100,
-                  child: Center(
-                      child: Text("Database Index Required. Check popup.",
-                          style: TextStyle(color: Colors.red))));
-            }
-            if (snapshot.connectionState == ConnectionState.waiting)
-              return const Center(child: CircularProgressIndicator());
-            if (!snapshot.hasData || snapshot.data!.docs.isEmpty)
-              return const SizedBox.shrink();
+      child: FutureBuilder<List<Map<String, dynamic>>>(
+        future: fetchPremiumRestaurants(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const SizedBox(height: 114, child: Center(child: CircularProgressIndicator()));
+          }
+          if (!snapshot.hasData || snapshot.data!.isEmpty) {
+            return Container(
+              height: 114, // Space reduced by 60%
+              alignment: Alignment.center,
+              child: Text(
+                context.tr('no_restaurants') ?? 'No premium restaurants available.',
+                style: GoogleFonts.poppins(color: Colors.grey, fontWeight: FontWeight.w600),
+              ),
+            );
+          }
 
-            final restaurants = snapshot.data!.docs
-                .where((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
-                  return data['status'] == 'active';
-                })
-                .take(6)
-                .toList();
+          final restaurants = snapshot.data!;
 
-            if (restaurants.isEmpty) return const SizedBox.shrink();
-
-            return ListView.builder(
+          return SizedBox(
+            height: 285, // Restores full height only when items are found
+            child: ListView.builder(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
               padding: const EdgeInsets.only(left: 20),
               itemCount: restaurants.length,
               itemBuilder: (context, index) {
-                final data = restaurants[index].data() as Map<String, dynamic>;
+                final data = restaurants[index];
                 final images = List<String>.from(data['images'] ?? []);
                 final String imgUrl = images.isNotEmpty ? images.first : '';
                 final String name = (data['name'] ?? 'Restaurant').toString();
-                final String hotelName =
-                    (data['hotelName'] ?? 'Hotel Dining').toString();
-                final String type =
-                    (data['restaurantType'] ?? 'Dining').toString();
-                final String priceLvl =
-                    (data['priceLevel'] ?? '\$\$').toString();
+                final String hotelName = (data['hotelName'] ?? 'Hotel Dining').toString();
+                final String type = (data['restaurantType'] ?? 'Dining').toString();
+                final String priceLvl = (data['priceLevel'] ?? '\$\$').toString();
 
-                // ✅ FIX 3: Extract Hotel ID to link directly to the Dining Tab
                 final String hotelId = (data['hotelId'] ?? '').toString();
 
                 return GestureDetector(
                   onTap: () {
                     if (hotelId.isNotEmpty) {
-                      _navigateToHotelTab(
-                          hotelId, 2); // ✅ Route to Dining Tab (Index 2)
+                      _navigateToHotelTab(hotelId, 2);
                     }
                   },
                   child: Container(
-                    width: 250, // ✅ Increased width for modern look
+                    width: 250, 
                     margin: const EdgeInsets.only(right: 16, bottom: 12),
                     decoration: BoxDecoration(
                       color: theme.cardColor,
-                      borderRadius: BorderRadius.circular(24), // ✅ More rounded
+                      borderRadius: BorderRadius.circular(28),
                       boxShadow: [
-                        BoxShadow(
-                            color: Colors.black.withOpacity(0.06),
-                            blurRadius: 12,
-                            offset: const Offset(0, 6))
+                        if (theme.brightness != Brightness.dark)
+                          BoxShadow(
+                              color: Colors.black.withOpacity(0.06),
+                              blurRadius: 12,
+                              offset: const Offset(0, 6))
                       ],
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.all(8.0),
+                        Container(
+                          padding: const EdgeInsets.all(6.0),
+                          margin: const EdgeInsets.all(6.0),
+                          decoration: BoxDecoration(
+                            color: theme.cardColor,
+                            borderRadius: BorderRadius.circular(24.0),
+                            border: Border.all(color: theme.primaryColor, width: 1.5),
+                          ),
                           child: ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
+                            borderRadius: BorderRadius.circular(18.0),
                             child: CachedNetworkImage(
                               imageUrl: imgUrl,
-                              height: 150, // ✅ Larger image
+                              height: 150,
                               width: double.infinity,
                               fit: BoxFit.cover,
                               errorWidget: (context, url, error) => Container(
@@ -1241,7 +1285,7 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                                     child: Text(
                                       name,
                                       style: GoogleFonts.poppins(
-                                          fontSize: 16, // ✅ Bigger text
+                                          fontSize: 16,
                                           fontWeight: FontWeight.w800),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -1249,7 +1293,7 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                                   ),
                                   Text(priceLvl,
                                       style: GoogleFonts.poppins(
-                                          fontSize: 14, // ✅ Bigger text
+                                          fontSize: 14,
                                           color: Colors.green,
                                           fontWeight: FontWeight.w900)),
                                 ],
@@ -1298,16 +1342,15 @@ class _HotelsMainScreenState extends State<HotelsMainScreen>
                         )
                       ],
                     ),
-                  ), // ✅ Closes Container
-                ); // ✅ FIX: Added missing closing bracket for the GestureDetector!
+                  ),
+                );
               },
-            );
-          },
-        ),
+            ), // <-- CLOSES ListView.builder SAFELY
+          ); // <-- CLOSES SizedBox SAFELY
+        },
       ),
     );
   }
-
   // ======================================================================
   // 6. PAGINATED "ALL HOTELS" LIST
   // ======================================================================

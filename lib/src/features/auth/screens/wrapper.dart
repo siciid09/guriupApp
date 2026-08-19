@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:guriup/src/core/screens/wel.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/propert/screens/main_container.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,9 +23,6 @@ class _WrapperState extends State<Wrapper> {
   // Stream to securely listen to auth without blocking the UI build
   StreamSubscription<User?>? _authSubscription;
 
-  // ✅ FIX: Added variable to track the nested Firestore listener to prevent memory leaks
-  StreamSubscription<DocumentSnapshot>? _userDocSubscription;
-
   @override
   void initState() {
     super.initState();
@@ -36,38 +34,26 @@ class _WrapperState extends State<Wrapper> {
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user != null) {
         _logDailyActivity(user.uid);
-
-        // --- FIX: INSTANT BAN CHECKER ---
-        // ✅ PROBLEM 16 FIX: Cancel any existing listener before creating a new one
-        _userDocSubscription?.cancel();
-
-        // Listen to their specific user document in real-time
-        _userDocSubscription = FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .snapshots()
-            .listen((docSnapshot) async {
-          if (docSnapshot.exists) {
-            final data = docSnapshot.data();
-            // If the admin sets isBanned to true, kick them instantly
-            if (data?['isBanned'] == true) {
-              await FirebaseAuth.instance.signOut();
-            }
-          }
-        });
-      } else {
-        // ✅ Clean up listener if user signs out to prevent ghost reads
-        _userDocSubscription?.cancel();
-        _userDocSubscription = null;
+        _checkBanStatus(user.uid); // ✅ Check ban securely via Supabase API
       }
     });
+  }
+
+  // ✅ NEW: Checks if the user is banned via the API on launch
+  Future<void> _checkBanStatus(String uid) async {
+    try {
+      final userProfile = await ApiService.getUserProfile(uid);
+      if (userProfile != null && userProfile['isBanned'] == true) {
+        await FirebaseAuth.instance.signOut();
+      }
+    } catch (e) {
+      debugPrint("Ban check error: $e");
+    }
   }
 
   @override
   void dispose() {
     _authSubscription?.cancel(); // Prevent memory leaks
-    _userDocSubscription
-        ?.cancel(); // ✅ FIX: Prevent nested listener memory leak
     super.dispose();
   }
 
@@ -95,15 +81,18 @@ class _WrapperState extends State<Wrapper> {
         return;
       }
 
-      final docRef = FirebaseFirestore.instance.collection('users').doc(uid);
-      final doc = await docRef.get();
-      if (!doc.exists) return;
+      final userData = await ApiService.getUserProfile(uid);
+      if (userData == null) return;
 
-      List<dynamic> activeDays = doc.data()?['activeDays'] ?? [];
+      List<dynamic> activeDays = userData['activeDays'] ?? [];
 
       if (!activeDays.contains(today)) {
         activeDays.add(today);
-        await docRef.update({'activeDays': activeDays});
+        // ✅ API FIX: Send active days safely back to backend
+        await ApiService.updateUserProfile({
+          'id': uid,
+          'activeDays': activeDays
+        });
       }
 
       // Save today's date in local storage so it doesn't run again until tomorrow

@@ -2,6 +2,7 @@
 
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -96,11 +97,10 @@ class _EditAgentProfileScreenState extends State<EditAgentProfileScreen> {
         'email': user.email // Ensure email is preserved
       };
 
-      // 3. Update Firestore document
-      await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(user.uid)
-          .set(updatedData, SetOptions(merge: true));
+      // 3. Update via API
+      updatedData['id'] = user.uid; // Ensure ID is passed to API payload
+      final success = await ApiService.updateUserProfile(updatedData);
+      if (!success) throw Exception("Failed to sync profile to API");
 
       // 4. Update FirebaseAuth profile (optional but good practice)
       await user.updateDisplayName(_nameController.text.trim());

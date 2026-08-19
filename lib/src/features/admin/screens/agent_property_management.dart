@@ -12,9 +12,13 @@ import 'package:fl_chart/fl_chart.dart';
 // --- EXTERNAL IMPORTS ---
 import 'package:guriup/src/features/admin/screens/add_pro.dart';
 import 'package:guriup/src/features/admin/screens/edit_prop.dart';
-//import 'package:guriup/src/features/subscription/subscription_screen.dart';
 import 'package:guriup/src/features/propert/models/property_model.dart';
 import 'package:provider/provider.dart';
+
+// --- MODERN BRANDING COLORS ---
+const Color thickBlue = Color(0xFF0052FF);
+const Color thickBlueLight = Color(0xFFE5EDFF);
+const Color surfaceBg = Color(0xFFF8FAFC);
 
 class AgentPropertyManagementScreen extends StatefulWidget {
   const AgentPropertyManagementScreen({super.key});
@@ -42,7 +46,6 @@ class _AgentPropertyManagementScreenState
   // --- FREEMIUM LIMITS ---
   final int _freeLimit = 3;
 
-  // ✅ ADDED: Future for properties
   Future<List<Property>>? _propertiesFuture;
 
   void _refreshProperties() {
@@ -56,48 +59,30 @@ class _AgentPropertyManagementScreenState
   @override
   void initState() {
     super.initState();
-    // ✅ PART 1: Updated to 8 Tabs
     _tabController = TabController(length: 8, vsync: this);
     _tabController.addListener(() {
       if (!_tabController.indexIsChanging) {
         setState(() {
           switch (_tabController.index) {
-            case 0:
-              _selectedFilter = 'All';
-              break;
-            case 1:
-              _selectedFilter = 'Active';
-              break;
-            case 2:
-              _selectedFilter = 'For Rent';
-              break;
-            case 3:
-              _selectedFilter = 'For Sale';
-              break;
-            case 4:
-              _selectedFilter = 'Land';
-              break;
-            case 5:
-              _selectedFilter = 'Rented';
-              break;
-            case 6:
-              _selectedFilter = 'Sold';
-              break;
-            case 7:
-              _selectedFilter = 'Archived';
-              break;
+            case 0: _selectedFilter = 'All'; break;
+            case 1: _selectedFilter = 'Active'; break;
+            case 2: _selectedFilter = 'For Rent'; break;
+            case 3: _selectedFilter = 'For Sale'; break;
+            case 4: _selectedFilter = 'Land'; break;
+            case 5: _selectedFilter = 'Rented'; break;
+            case 6: _selectedFilter = 'Sold'; break;
+            case 7: _selectedFilter = 'Archived'; break;
           }
         });
       }
     });
     _fetchUserPlan();
-    _refreshProperties(); // ✅ Fetch properties from API
+    _refreshProperties();
   }
 
   Future<void> _fetchUserPlan() async {
     if (currentUser != null) {
       try {
-        // ✅ REPLACED: Fetching agent plan strictly via Supabase API
         final agentData = await ApiService.getAgent(currentUser!.uid);
         
         if (mounted && agentData != null) {
@@ -121,45 +106,48 @@ class _AgentPropertyManagementScreenState
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        backgroundColor: Colors.white,
         title: Row(
           children: [
-            const Icon(Icons.workspace_premium, color: Colors.amber, size: 28),
-            const SizedBox(width: 8),
-            Text("Go Pro",
-                style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(color: Colors.amber.withOpacity(0.1), shape: BoxShape.circle),
+              child: const Icon(Icons.workspace_premium_rounded, color: Colors.amber, size: 28),
+            ),
+            const SizedBox(width: 12),
+            Text("Go Pro", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 22, letterSpacing: -0.5)),
           ],
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(reason, style: GoogleFonts.poppins(color: Colors.grey[700])),
-            const SizedBox(height: 20),
+            Text(reason, style: GoogleFonts.poppins(color: Colors.grey[600], fontWeight: FontWeight.w500)),
+            const SizedBox(height: 24),
             _benefitItem("Unlimited Property Listings"),
             _benefitItem("Detailed Analytics & Insights"),
             _benefitItem("Priority Search Ranking"),
             _benefitItem("Verified Agent Badge"),
           ],
         ),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text("Maybe Later",
-                style: GoogleFonts.poppins(color: Colors.grey)),
+            child: Text("Maybe Later", style: GoogleFonts.poppins(color: Colors.grey[500], fontWeight: FontWeight.bold)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1E293B)),
+                backgroundColor: thickBlue,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const SubscriptionScreen()));
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const SubscriptionScreen()));
             },
-            child: Text("Upgrade Now",
-                style: GoogleFonts.poppins(color: Colors.white)),
+            child: Text("Upgrade Now", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -168,12 +156,12 @@ class _AgentPropertyManagementScreenState
 
   Widget _benefitItem(String text) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
-          const Icon(Icons.check_circle, color: Colors.green, size: 18),
-          const SizedBox(width: 8),
-          Text(text, style: GoogleFonts.poppins(fontSize: 13)),
+          const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 20),
+          const SizedBox(width: 12),
+          Text(text, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600, color: const Color(0xFF1E293B))),
         ],
       ),
     );
@@ -181,77 +169,91 @@ class _AgentPropertyManagementScreenState
 
   @override
   Widget build(BuildContext context) {
-    // ✅ REAL-TIME UI SYNC
     final _isPro = context.watch<SubscriptionProvider>().isPro;
 
-    if (_isLoading)
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_isLoading) {
+      return const Scaffold(
+        backgroundColor: surfaceBg,
+        body: Center(child: CircularProgressIndicator(color: thickBlue))
+      );
+    }
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: surfaceBg,
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        toolbarHeight: 80,
+        title: Row(
           children: [
-            Text("Property Management",
-                style: GoogleFonts.poppins(
-                    color: Colors.black,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18)),
-            if (_isPro) ...[
-              const SizedBox(height: 2),
-              Row(
-                children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.blue.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      "PRO",
-                      style: GoogleFonts.poppins(
-                          color: Colors.blue,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  if (_planExpiryDate != null) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      "Valid until: ${DateFormat('MMM dd, yyyy').format(_planExpiryDate!)}",
-                      style: GoogleFonts.poppins(
-                          color: Colors.green,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ]
-                ],
-              )
-            ]
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: thickBlue.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(Icons.maps_home_work_rounded, color: thickBlue, size: 24),
+            ),
+            const SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("Properties",
+                    style: GoogleFonts.poppins(color: const Color(0xFF0F172A), fontWeight: FontWeight.w900, fontSize: 24, letterSpacing: -0.5)),
+                if (_isPro) ...[
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(color: thickBlue.withOpacity(0.15), borderRadius: BorderRadius.circular(6)),
+                        child: Text("PRO", style: GoogleFonts.poppins(color: thickBlue, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
+                      ),
+                      if (_planExpiryDate != null) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          "Valid till ${DateFormat('MMM dd, yyyy').format(_planExpiryDate!)}",
+                          style: GoogleFonts.poppins(color: const Color(0xFF10B981), fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ]
+                    ],
+                  )
+                ]
+              ],
+            ),
           ],
         ),
-        backgroundColor: Colors.white,
+        backgroundColor: surfaceBg,
         elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.black),
+        scrolledUnderElevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.sort),
-            onPressed: _showSortOptions,
-            tooltip: "Sort Properties",
+          Container(
+            margin: const EdgeInsets.only(right: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.grey[200]!)
+            ),
+            child: IconButton(
+              icon: const Icon(Icons.sort_rounded, color: Color(0xFF475569)),
+              onPressed: _showSortOptions,
+              tooltip: "Sort Properties",
+            ),
           ),
         ],
-        // ✅ PART 2: TabBar Updated with 8 Categories
         bottom: TabBar(
           controller: _tabController,
           isScrollable: true,
-          labelColor: const Color(0xFF2563EB),
-          unselectedLabelColor: Colors.grey,
-          indicatorColor: const Color(0xFF2563EB),
-          indicatorWeight: 3,
-          labelStyle:
-              GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13),
+          splashFactory: NoSplash.splashFactory,
+          dividerColor: Colors.transparent,
+          indicatorSize: TabBarIndicatorSize.tab,
+          indicatorPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          indicator: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: thickBlue.withOpacity(0.15),
+          ),
+          labelColor: thickBlue,
+          unselectedLabelColor: const Color(0xFF64748B),
+          labelStyle: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13, letterSpacing: 0.2),
+          unselectedLabelStyle: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 13),
           tabs: const [
             Tab(text: "All"),
             Tab(text: "Active"),
@@ -266,22 +268,27 @@ class _AgentPropertyManagementScreenState
       ),
       body: Column(
         children: [
-          // Search Bar
+          // Modern Search Bar
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (val) =>
-                  setState(() => _searchQuery = val.toLowerCase()),
-              decoration: InputDecoration(
-                hintText: "Search by title, location...",
-                prefixIcon: const Icon(Icons.search, color: Colors.grey),
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.grey[200]!),
+                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
+              ),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (val) => setState(() => _searchQuery = val.toLowerCase()),
+                style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
+                decoration: InputDecoration(
+                  hintText: "Search listings, areas...",
+                  hintStyle: GoogleFonts.poppins(color: Colors.grey[400], fontWeight: FontWeight.w500),
+                  prefixIcon: const Icon(Icons.search_rounded, color: Colors.grey),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+                ),
               ),
             ),
           ),
@@ -292,16 +299,17 @@ class _AgentPropertyManagementScreenState
               future: _propertiesFuture,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const Center(child: CircularProgressIndicator(color: thickBlue));
                 }
 
                 if (snapshot.hasError) {
-                  return const Center(child: Text("Failed to load properties."));
+                  return Center(
+                    child: Text("Failed to load properties.", style: GoogleFonts.poppins(color: Colors.red, fontWeight: FontWeight.bold)),
+                  );
                 }
 
                 final allProps = snapshot.data ?? [];
 
-                // Secondary client filtering for complex conditions
                 final filteredProps = allProps.where((prop) {
                   final title = prop.title.toLowerCase();
                   final address = (prop.location['address'] ?? '').toString().toLowerCase();
@@ -310,32 +318,19 @@ class _AgentPropertyManagementScreenState
                   final status = prop.status.toLowerCase();
                   final isArchived = prop.isArchived;
 
-                  if (_searchQuery.isNotEmpty &&
-                      !title.contains(_searchQuery) &&
-                      !address.contains(_searchQuery)) {
-                    return false;
-                  }
+                  if (_searchQuery.isNotEmpty && !title.contains(_searchQuery) && !address.contains(_searchQuery)) return false;
 
                   if (_selectedFilter == 'All') return isArchived == false;
-                  if (_selectedFilter == 'For Rent')
-                    return !isForSale &&
-                        (status == 'active' || status == 'available') &&
-                        !isArchived;
-                  if (_selectedFilter == 'For Sale')
-                    return isForSale &&
-                        (status == 'active' || status == 'available') &&
-                        !isArchived;
-                  if (_selectedFilter == 'Land')
-                    return type == 'land' &&
-                        !isArchived;
-                  if (_selectedFilter == 'Rented')
-                    return (status == 'sold' || status == 'rented_out') &&
-                        !isArchived;
+                  if (_selectedFilter == 'For Rent') return !isForSale && (status == 'active' || status == 'available') && !isArchived;
+                  if (_selectedFilter == 'For Sale') return isForSale && (status == 'active' || status == 'available') && !isArchived;
+                  if (_selectedFilter == 'Land') return type == 'land' && !isArchived;
+                  if (_selectedFilter == 'Rented') return (status == 'rented_out' || status == 'rented') && !isArchived;
+                  if (_selectedFilter == 'Sold') return status == 'sold' && !isArchived;
+                  if (_selectedFilter == 'Archived') return isArchived == true;
 
                   return true;
                 }).toList();
 
-                // ✅ FIX: Added the 'Newest' sort logic
                 if (_sortBy == 'Newest') {
                   filteredProps.sort((a, b) => b.createdAt.compareTo(a.createdAt));
                 } else if (_sortBy == 'Price High') {
@@ -347,11 +342,10 @@ class _AgentPropertyManagementScreenState
                 if (filteredProps.isEmpty) return _buildEmptyState();
 
                 return ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 120),
                   itemCount: filteredProps.length,
                   itemBuilder: (context, index) {
                     final prop = filteredProps[index];
-                    // Create a safe mock rawData to prevent UI crashes since API model abstracts it
                     final rawData = {'tenantName': null, 'tenantPhone': null}; 
                     
                     return _AdminPropertyCard(
@@ -363,13 +357,12 @@ class _AgentPropertyManagementScreenState
                         if (_isPro) {
                           _showStatsSheet(prop);
                         } else {
-                          _showUpgradeDialog(
-                              "Upgrade to see your performance metrics.");
+                          _showUpgradeDialog("Upgrade to unlock detailed performance metrics.");
                         }
                       },
                       onDelete: () => _confirmDelete(prop.id),
                       onToggleStatus: () => _toggleStatus(prop),
-                      onArchive: () => _toggleArchive(prop), // ✅ Added Archive Callback
+                      onArchive: () => _toggleArchive(prop), 
                     );
                   },
                 );
@@ -385,71 +378,65 @@ class _AgentPropertyManagementScreenState
             bool canAdd = _isPro || count < _freeLimit;
 
             return FloatingActionButton.extended(
-              onPressed: () {
+              onPressed: () async {
                 if (canAdd) {
-                  Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => const AddPropertyScreen()));
+                  await Navigator.push(context, MaterialPageRoute(builder: (_) => const AddPropertyScreen()));
+                  _refreshProperties(); // <-- Auto-refreshes data when returning
                 } else {
-                  _showUpgradeDialog(
-                      "Free Limit Reached.\nUpgrade to list more properties.");
+                  _showUpgradeDialog("Free Limit Reached.\nUpgrade to list more properties.");
                 }
               },
-              backgroundColor: canAdd ? const Color(0xFF1E293B) : Colors.grey,
-              icon: Icon(canAdd ? Icons.add : Icons.lock, color: Colors.white),
-              label: Text("Add Property",
-                  style: GoogleFonts.poppins(
-                      color: Colors.white, fontWeight: FontWeight.w600)),
+              backgroundColor: canAdd ? thickBlue : Colors.grey[400],
+              elevation: canAdd ? 8 : 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              icon: Icon(canAdd ? Icons.add_rounded : Icons.lock_rounded, color: Colors.white, size: 22),
+              label: Text("Add Property", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: 0.5)),
             );
           }),
     );
   }
 
-  // --- UNLIMITED EDITS (Cooldown Logic Removed) ---
   Future<void> _handleEditWithCooldown(Property prop) async {
-    Navigator.push(context,
-        MaterialPageRoute(builder: (_) => EditPropertyScreen(property: prop)));
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => EditPropertyScreen(property: prop)));
+    _refreshProperties(); // <-- Auto-refreshes data when returning
   }
 
   void _showSortOptions() {
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 10),
-          Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                  color: Colors.grey[300],
-                  borderRadius: BorderRadius.circular(2))),
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Text("Sort Properties",
-                style: GoogleFonts.poppins(
-                    fontSize: 18, fontWeight: FontWeight.bold)),
-          ),
-          _sortOption("Newest First", "Newest"),
-          _sortOption("Price: High to Low", "Price High"),
-          _sortOption("Price: Low to High", "Price Low"),
-          const SizedBox(height: 20),
-        ],
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.only(bottom: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 12),
+            Container(width: 48, height: 5, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(4))),
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text("Sort Properties", style: GoogleFonts.poppins(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5)),
+            ),
+            _sortOption("Newest First", "Newest", Icons.access_time_rounded),
+            _sortOption("Price: High to Low", "Price High", Icons.trending_down_rounded),
+            _sortOption("Price: Low to High", "Price Low", Icons.trending_up_rounded),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _sortOption(String label, String value) {
+  Widget _sortOption(String label, String value, IconData icon) {
     bool isSelected = _sortBy == value;
     return ListTile(
-      title: Text(label,
-          style: GoogleFonts.poppins(
-              color: isSelected ? Colors.blue : Colors.black,
-              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
-      trailing: isSelected ? const Icon(Icons.check, color: Colors.blue) : null,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 4),
+      leading: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: isSelected ? thickBlue.withOpacity(0.1) : Colors.grey[100], borderRadius: BorderRadius.circular(10)),
+        child: Icon(icon, color: isSelected ? thickBlue : Colors.grey[500], size: 20),
+      ),
+      title: Text(label, style: GoogleFonts.poppins(color: isSelected ? thickBlue : const Color(0xFF1E293B), fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600)),
+      trailing: isSelected ? const Icon(Icons.check_circle_rounded, color: thickBlue) : null,
       onTap: () {
         setState(() => _sortBy = value);
         Navigator.pop(context);
@@ -461,46 +448,49 @@ class _AgentPropertyManagementScreenState
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text("Delete Listing?",
-            style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
-        content: Text("This action cannot be undone. All data will be removed.",
-            style: GoogleFonts.poppins()),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text("Delete Listing?", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 22)),
+        content: Text("This action cannot be undone. All data will be permanently removed.", style: GoogleFonts.poppins(color: Colors.grey[700], fontWeight: FontWeight.w500)),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
         actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text("Cancel", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: Colors.grey[500]))),
           ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEF4444), elevation: 0, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
               onPressed: () async {
                 Navigator.pop(ctx);
-                // ✅ DELETE VIA SUPABASE API
                 final success = await ApiService.deleteProperty(propId);
                 if (success) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Property deleted")));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Property deleted", style: GoogleFonts.poppins(fontWeight: FontWeight.bold))));
                   _refreshProperties();
                 } else {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to delete property"), backgroundColor: Colors.red));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Failed to delete property", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)), backgroundColor: Colors.red));
                 }
               },
-              child:
-                  const Text("Delete", style: TextStyle(color: Colors.white))),
+              child: const Text("Delete", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
         ],
       ),
     );
   }
 
   Future<void> _toggleStatus(Property prop) async {
-    String newStatus = (prop.status.toLowerCase() == 'active' || prop.status.toLowerCase() == 'available')
-        ? 'Sold'
-        : 'Active';
+    String newStatus;
+    if (prop.status.toLowerCase() == 'active' || prop.status.toLowerCase() == 'available') {
+      newStatus = prop.isForSale ? 'sold' : 'rented_out';
+    } else {
+      newStatus = 'active';
+    }
         
-    // ✅ UPDATE VIA SUPABASE API
     final success = await ApiService.updatePropertyFields(prop.id, {
       'status': newStatus,
       'isArchived': false
     });
 
     if (success) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Status updated to $newStatus")));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text("Status updated to ${newStatus.toUpperCase()}", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)), 
+        backgroundColor: const Color(0xFF10B981)
+      ));
       _refreshProperties();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to update status"), backgroundColor: Colors.red));
@@ -508,13 +498,15 @@ class _AgentPropertyManagementScreenState
   }
 
   Future<void> _toggleArchive(Property prop) async {
-    // ✅ ARCHIVE VIA SUPABASE API
     final success = await ApiService.updatePropertyFields(prop.id, {
       'isArchived': !prop.isArchived
     });
 
     if (success) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(prop.isArchived ? "Property Unarchived" : "Property Archived")));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(prop.isArchived ? "Listing Unarchived" : "Listing Archived", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)), 
+        backgroundColor: thickBlue
+      ));
       _refreshProperties();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to archive property"), backgroundColor: Colors.red));
@@ -536,18 +528,14 @@ class _AgentPropertyManagementScreenState
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.all(20),
-            decoration:
-                BoxDecoration(color: Colors.blue[50], shape: BoxShape.circle),
-            child: Icon(Icons.home_work_outlined,
-                size: 40, color: Colors.blue[300]),
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(color: thickBlue.withOpacity(0.1), shape: BoxShape.circle),
+            child: const Icon(Icons.maps_home_work_rounded, size: 56, color: thickBlue),
           ),
-          const SizedBox(height: 20),
-          Text("Nothing here",
-              style: GoogleFonts.poppins(
-                  fontSize: 18, fontWeight: FontWeight.bold)),
-          Text("Try changing your tab or add a listing.",
-              style: GoogleFonts.poppins(color: Colors.grey)),
+          const SizedBox(height: 24),
+          Text("No Properties Found", style: GoogleFonts.poppins(fontSize: 22, fontWeight: FontWeight.w900, color: const Color(0xFF0F172A))),
+          const SizedBox(height: 8),
+          Text("Try changing your filters or add a new listing.", style: GoogleFonts.poppins(color: Colors.grey[500], fontWeight: FontWeight.w500)),
         ],
       ),
     );
@@ -565,7 +553,7 @@ class _AdminPropertyCard extends StatelessWidget {
   final VoidCallback onViewStats;
   final VoidCallback onDelete;
   final VoidCallback onToggleStatus;
-  final VoidCallback onArchive; // ✅ Added Archive Parameter
+  final VoidCallback onArchive; 
 
   const _AdminPropertyCard({
     super.key,
@@ -581,19 +569,17 @@ class _AdminPropertyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isSold = property.status.toLowerCase() == 'sold';
+    final bool isSoldOrRented = property.status.toLowerCase() == 'sold' || property.status.toLowerCase() == 'rented_out' || property.status.toLowerCase() == 'rented';
     final bool isArchived = property.isArchived;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 24),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.grey[200]!, width: 1.5),
         boxShadow: [
-          BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              blurRadius: 10,
-              offset: const Offset(0, 4))
+          BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 20, offset: const Offset(0, 8))
         ],
       ),
       child: Column(
@@ -603,59 +589,54 @@ class _AdminPropertyCard extends StatelessWidget {
               GestureDetector(
                 onTap: onEdit,
                 child: Container(
-                  height: 180,
+                  height: 200,
                   width: double.infinity,
                   decoration: BoxDecoration(
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(16)),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
                     image: DecorationImage(
                       image: (property.images.isNotEmpty)
                           ? CachedNetworkImageProvider(property.images.first)
-                          : const AssetImage('assets/images/placeholder.png')
-                              as ImageProvider,
+                          : const AssetImage('assets/images/placeholder.png') as ImageProvider,
                       fit: BoxFit.cover,
-                      colorFilter: (isSold || isArchived)
-                          ? ColorFilter.mode(Colors.grey.withOpacity(0.8),
-                              BlendMode.saturation)
+                      colorFilter: (isSoldOrRented || isArchived)
+                          ? ColorFilter.mode(Colors.grey.withOpacity(0.9), BlendMode.saturation)
                           : null,
                     ),
                   ),
                 ),
               ),
               Positioned(
-                top: 12,
-                left: 12,
+                top: 16,
+                left: 16,
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   decoration: BoxDecoration(
-                    color: isSold
-                        ? Colors.red
-                        : (isArchived ? Colors.grey : const Color(0xFF10B981)),
+                    color: isArchived ? const Color(0xFF1E293B) : (isSoldOrRented ? const Color(0xFFEF4444) : const Color(0xFF10B981)),
                     borderRadius: BorderRadius.circular(20),
+                    boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 8)],
                   ),
                   child: Text(
-                    isArchived ? "ARCHIVED" : (isSold ? "SOLD" : "ACTIVE"),
-                    style: GoogleFonts.poppins(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold),
+                    isArchived ? "ARCHIVED" : (isSoldOrRented ? (property.isForSale ? "SOLD" : "RENTED") : "ACTIVE"),
+                    style: GoogleFonts.poppins(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 1.0),
                   ),
                 ),
               ),
               Positioned(
-                top: 8,
-                right: 8,
-                child: CircleAvatar(
-                  backgroundColor: Colors.black54,
+                top: 12,
+                right: 12,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.5),
+                    shape: BoxShape.circle,
+                  ),
                   child: PopupMenuButton<String>(
-                    icon: const Icon(Icons.more_vert,
-                        color: Colors.white, size: 20),
+                    icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 22),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     onSelected: (val) {
                       if (val == 'archive') {
-                        onArchive(); // ✅ Fire API Archive Callback
+                        onArchive(); 
                       } else if (val == 'delete') {
-                        onDelete(); // ✅ Fire API Delete Callback
+                        onDelete(); 
                       }
                     },
                     itemBuilder: (context) => [
@@ -663,20 +644,19 @@ class _AdminPropertyCard extends StatelessWidget {
                         value: 'archive',
                         child: Row(
                           children: [
-                            Icon(isArchived ? Icons.unarchive : Icons.archive,
-                                size: 18),
-                            const SizedBox(width: 8),
-                            Text(isArchived ? "Unarchive" : "Archive"),
+                            Icon(isArchived ? Icons.unarchive_rounded : Icons.archive_rounded, size: 20, color: const Color(0xFF0F172A)),
+                            const SizedBox(width: 12),
+                            Text(isArchived ? "Unarchive" : "Archive", style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
                           ],
                         ),
                       ),
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'delete',
                         child: Row(
                           children: [
-                            Icon(Icons.delete, size: 18, color: Colors.red),
-                            const SizedBox(width: 8),
-                            Text("Delete", style: TextStyle(color: Colors.red)),
+                            const Icon(Icons.delete_rounded, size: 20, color: Color(0xFFEF4444)),
+                            const SizedBox(width: 12),
+                            Text("Delete", style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: const Color(0xFFEF4444))),
                           ],
                         ),
                       ),
@@ -687,7 +667,7 @@ class _AdminPropertyCard extends StatelessWidget {
             ],
           ),
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -697,115 +677,116 @@ class _AdminPropertyCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         property.title,
-                        style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.bold, fontSize: 16),
+                        style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 18, letterSpacing: -0.5, color: const Color(0xFF0F172A)),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    Text(
-                      "\$${NumberFormat.compact().format(property.price)}",
-                      style: GoogleFonts.poppins(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: const Color(0xFF1E293B)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: surfaceBg, borderRadius: BorderRadius.circular(8)),
+                      child: Text(
+                        "\$${NumberFormat.compact().format(property.price)}",
+                        style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: thickBlue),
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 8),
                 Row(
                   children: [
-                    Icon(Icons.location_on, size: 14, color: Colors.grey[600]),
-                    const SizedBox(width: 4),
+                    const Icon(Icons.location_on_rounded, size: 16, color: Color(0xFF94A3B8)),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        property.city,
-                        style: GoogleFonts.poppins(
-                            fontSize: 12, color: Colors.grey[600]),
+                        "${property.location['area'] ?? 'N/A'}, ${property.city}",
+                        style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFF64748B), fontWeight: FontWeight.w500),
                       ),
                     ),
                   ],
                 ),
                 if (rawData['tenantName'] != null) ...[
-                  const SizedBox(height: 5),
-                  Row(
-                    children: [
-                      Icon(Icons.person_rounded,
-                          size: 14, color: Colors.green[700]),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          "${rawData['tenantName']}  ·  ${rawData['tenantPhone'] ?? ''}",
-                          style: GoogleFonts.poppins(
-                              fontSize: 12,
-                              color: Colors.green[700],
-                              fontWeight: FontWeight.w600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(color: thickBlueLight.withOpacity(0.5), borderRadius: BorderRadius.circular(10)),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.person_rounded, size: 16, color: thickBlue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            "${rawData['tenantName']}  ·  ${rawData['tenantPhone'] ?? ''}",
+                            style: GoogleFonts.poppins(fontSize: 12, color: thickBlue, fontWeight: FontWeight.w700),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
+                const SizedBox(height: 20),
+                const Divider(height: 1, color: Color(0xFFF1F5F9)),
                 const SizedBox(height: 16),
-                const Divider(height: 1),
-                const SizedBox(height: 12),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _actionChip(
-                        Icons.edit_note_rounded, "Edit", onEdit, Colors.blue),
-                    GestureDetector(
-                      onTap: onViewStats,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                            color: Colors.purple[50],
-                            borderRadius: BorderRadius.circular(8)),
-                        child: Row(
-                          children: [
-                            Icon(
-                                isPro
-                                    ? Icons.bar_chart_rounded
-                                    : Icons.lock_outline,
-                                size: 16,
-                                color: Colors.purple),
-                            const SizedBox(width: 4),
-                            Text("Stats",
-                                style: GoogleFonts.poppins(
-                                    fontSize: 12,
-                                    color: Colors.purple,
-                                    fontWeight: FontWeight.w600)),
-                          ],
+                    Expanded(
+                      flex: 2,
+                      child: GestureDetector(
+                        onTap: onEdit,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(color: thickBlue.withOpacity(0.08), borderRadius: BorderRadius.circular(12)),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.edit_rounded, size: 16, color: thickBlue),
+                              const SizedBox(width: 6),
+                              Text("Edit", style: GoogleFonts.poppins(fontSize: 13, color: thickBlue, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                    GestureDetector(
-                      onTap: onToggleStatus,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                            color:
-                                isSold ? Colors.green[50] : Colors.orange[50],
-                            borderRadius: BorderRadius.circular(8)),
-                        child: Row(
-                          children: [
-                            Icon(
-                                isSold
-                                    ? Icons.undo_rounded
-                                    : Icons.check_circle_rounded,
-                                size: 16,
-                                color: isSold ? Colors.green : Colors.orange),
-                            const SizedBox(width: 4),
-                            Text(isSold ? "Relist" : "Mark Sold",
-                                style: GoogleFonts.poppins(
-                                    fontSize: 12,
-                                    color:
-                                        isSold ? Colors.green : Colors.orange,
-                                    fontWeight: FontWeight.w600)),
-                          ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: GestureDetector(
+                        onTap: onViewStats,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(color: const Color(0xFFA855F7).withOpacity(0.08), borderRadius: BorderRadius.circular(12)),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(isPro ? Icons.bar_chart_rounded : Icons.lock_rounded, size: 16, color: const Color(0xFFA855F7)),
+                              const SizedBox(width: 6),
+                              Text("Stats", style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFFA855F7), fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 3,
+                      child: GestureDetector(
+                        onTap: onToggleStatus,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                              color: isSoldOrRented ? const Color(0xFF10B981) : (property.isForSale ? const Color(0xFFEF4444) : const Color(0xFFF59E0B)),
+                              borderRadius: BorderRadius.circular(12)),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(isSoldOrRented ? Icons.arrow_upward_rounded : Icons.check_circle_rounded, size: 16, color: Colors.white),
+                              const SizedBox(width: 6),
+                              Text(isSoldOrRented ? "Relist" : (property.isForSale ? "Sold" : "Rented"),
+                                  style: GoogleFonts.poppins(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w800)),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -815,28 +796,6 @@ class _AdminPropertyCard extends StatelessWidget {
             ),
           )
         ],
-      ),
-    );
-  }
-
-  Widget _actionChip(
-      IconData icon, String label, VoidCallback onTap, Color color) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
-            borderRadius: BorderRadius.circular(8)),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(width: 4),
-            Text(label,
-                style: GoogleFonts.poppins(
-                    fontSize: 12, color: color, fontWeight: FontWeight.w600)),
-          ],
-        ),
       ),
     );
   }
@@ -854,61 +813,50 @@ class _PropertyAnalyticsSheet extends StatelessWidget {
     return Container(
       decoration: const BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Center(
                 child: Container(
-                    width: 40,
-                    height: 4,
+                    width: 48,
+                    height: 5,
                     decoration: BoxDecoration(
                         color: Colors.grey[300],
-                        borderRadius: BorderRadius.circular(2)))),
+                        borderRadius: BorderRadius.circular(3)))),
+            const SizedBox(height: 32),
+            Text("Engagement Overview", style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: const Color(0xFF0F172A))),
             const SizedBox(height: 24),
-            Text("Engagement Overview",
-                style: GoogleFonts.poppins(
-                    fontSize: 20, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 20),
             Row(
               children: [
-                Expanded(
-                    child: _detailStat(
-                        "Total Views", "0", Icons.visibility, Colors.blue)),
+                Expanded(child: _detailStat("Total Views", "0", Icons.visibility_rounded, thickBlue, thickBlueLight)),
                 const SizedBox(width: 16),
-                Expanded(
-                    child: _detailStat(
-                        "Click Rate", "4.2%", Icons.touch_app, Colors.purple)),
+                Expanded(child: _detailStat("Click Rate", "4.2%", Icons.touch_app_rounded, const Color(0xFFA855F7), const Color(0xFFF3E8FF))),
               ],
             ),
             const SizedBox(height: 16),
             Row(
               children: [
-                Expanded(
-                    child: _detailStat(
-                        "Favorites", "85", Icons.favorite, Colors.red)),
+                Expanded(child: _detailStat("Favorites", "85", Icons.favorite_rounded, const Color(0xFFEF4444), const Color(0xFFFEE2E2))),
                 const SizedBox(width: 16),
-                Expanded(
-                    child: _detailStat(
-                        "Inquiries", "12", Icons.forum, Colors.green)),
+                Expanded(child: _detailStat("Inquiries", "12", Icons.forum_rounded, const Color(0xFF10B981), const Color(0xFFD1FAE5))),
               ],
             ),
-            const SizedBox(height: 40),
+            const SizedBox(height: 48),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
                 onPressed: () => Navigator.pop(context),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E293B),
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
+                  backgroundColor: const Color(0xFF0F172A),
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
-                child: const Text("Close Dashboard",
-                    style: TextStyle(color: Colors.white)),
+                child: Text("Close Dashboard", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
               ),
             )
           ],
@@ -917,23 +865,25 @@ class _PropertyAnalyticsSheet extends StatelessWidget {
     );
   }
 
-  Widget _detailStat(String title, String value, IconData icon, Color color) {
+  Widget _detailStat(String title, String value, IconData icon, Color iconColor, Color bgColor) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-          color: Colors.grey[50],
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey.shade200)),
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.grey[200]!),
+          boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, color: color, size: 20),
-          const SizedBox(height: 12),
-          Text(value,
-              style: GoogleFonts.poppins(
-                  fontSize: 20, fontWeight: FontWeight.bold)),
-          Text(title,
-              style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey)),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: bgColor, borderRadius: BorderRadius.circular(12)),
+            child: Icon(icon, color: iconColor, size: 24),
+          ),
+          const SizedBox(height: 16),
+          Text(value, style: GoogleFonts.poppins(fontSize: 26, fontWeight: FontWeight.w900, color: const Color(0xFF0F172A))),
+          Text(title, style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFF64748B), fontWeight: FontWeight.w600)),
         ],
       ),
     );

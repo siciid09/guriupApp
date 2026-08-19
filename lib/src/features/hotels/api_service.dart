@@ -9,8 +9,7 @@ import 'package:guriup/src/features/hotels/models/hotel_model.dart';
 
 class ApiService {
   // Change to 'http://10.0.2.2:3000/api' if testing locally on Android Emulator
-  static const String baseUrl = 'https://guriup.com/api'; 
-
+   static const String baseUrl = 'https://www.guriup.com/api';
   /// Fetches a single agent perfectly matched to your GET /api/agents endpoint
   static Future<Map<String, dynamic>?> getAgent(String agentId) async {
     try {
@@ -408,5 +407,100 @@ class ApiService {
     }
     return null;
   }
+// ==========================================
+  // USERS & AUTH API
+  // ==========================================
 
+  /// 👤 Fetches a User Profile from Supabase
+  static Future<Map<String, dynamic>?> getUserProfile(String uid) async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return null;
+      
+      // 🔥 1. FORCE REFRESH TOKEN 
+      final idToken = await user.getIdToken(true);
+      
+      print("=== FLUTTER NETWORK DEBUG ===");
+      print("1. Target URL: $baseUrl/users/me");
+      print("2. Token length: ${idToken?.length ?? 0}");
+      
+      var requestUri = Uri.parse('$baseUrl/users/me');
+      var response = await http.get(
+        requestUri,
+        headers: {
+          'Authorization': 'Bearer $idToken',
+          'Accept': 'application/json',
+        },
+      );
+
+      print("3. Final URL reached: ${response.request?.url}");
+      print("4. Status Code: ${response.statusCode}");
+      print("=============================");
+
+      // Fallback just in case
+      if (response.statusCode != 200) {
+        response = await http.get(
+          Uri.parse('$baseUrl/users?uid=$uid'),
+          headers: {'Authorization': 'Bearer $idToken'},
+        );
+      }
+
+      if (response.statusCode == 200) {
+        final data = json.decode(response.body);
+        // Safely extract regardless of API nesting
+        return data['user'] ?? data['data'] ?? data;
+      } else {
+        debugPrint('API Error (getUserProfile): ${response.body}');
+      }
+    } catch (e) {
+      debugPrint('API Error (getUserProfile): $e');
+    }
+    return null;
+  }
+
+  /// 🚀 Registers a new User or upgrades them to an Agent via Supabase
+  static Future<bool> registerUser(Map<String, dynamic> payload) async {
+    try {
+      // Calls your Next.js signup/setup route
+      final response = await http.post(
+        Uri.parse('$baseUrl/signup'), // Adjust this if your route is named /api/setup
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+      
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return true;
+      } else {
+        debugPrint('API Error (registerUser): ${response.body}');
+        return false;
+      }
+    } catch (e) {
+      debugPrint('API Error (registerUser): $e');
+      return false;
+    }
+  }
+
+  /// 👤 Updates a User Profile in Supabase
+  static Future<bool> updateUserProfile(Map<String, dynamic> payload) async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      final idToken = user != null ? await user.getIdToken() : '';
+      
+      final response = await http.patch(
+        Uri.parse('$baseUrl/users'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $idToken'
+        },
+        body: jsonEncode(payload),
+      );
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('API Error (updateUserProfile): $e');
+      return false;
+    }
+  }
+
+  
 }

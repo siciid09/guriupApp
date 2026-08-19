@@ -678,83 +678,111 @@ class _MapScreenState extends State<MapScreen>
     return _BouncingCard(
       onTap: () => _handleMarkerTap(property),
       child: Container(
-        height: 130,
+        height: 140, // ✨ Slightly taller for a more premium feel
+        padding: const EdgeInsets.all(10), // ✨ Inner padding for the floating card effect
         decoration: BoxDecoration(
           color: theme.cardColor,
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(28),
           border: isSelected
               ? Border.all(color: theme.primaryColor, width: 2)
-              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
+              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.04), width: 1.5),
           boxShadow: [
-            if (!isDark && !isSelected)
+            if (!isDark)
               BoxShadow(
-                color: Colors.black.withOpacity(0.04),
-                blurRadius: 15,
-                offset: const Offset(0, 5),
+                color: isSelected ? theme.primaryColor.withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                blurRadius: 24,
+                spreadRadius: -4,
+                offset: const Offset(0, 8),
               )
           ],
         ),
         child: Row(
           children: [
-            // Image Section
+            // ✨ SUPER MODERN IMAGE WITH GAP & STROKE
             Container(
-              width: 130,
-              height: 130,
+              width: 120,
+              height: double.infinity,
+              padding: const EdgeInsets.all(4), // ✨ The gap between the blue stroke and the image
               decoration: BoxDecoration(
-                borderRadius: const BorderRadius.horizontal(left: Radius.circular(24)),
-                image: DecorationImage(
-                  image: CachedNetworkImageProvider(
-                    property.images.isNotEmpty
-                        ? property.images.first
-                        : 'https://placehold.co/400/grey/white?text=No+Image',
-                  ),
-                  fit: BoxFit.cover,
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isSelected ? theme.primaryColor : Colors.blue, // The requested blue stroke
+                  width: 2.0,
                 ),
               ),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(24)),
-                        gradient: LinearGradient(
-                          colors: [
-                            Colors.black.withOpacity(0.4),
-                            Colors.transparent
-                          ],
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(15), // Snug inside the gap
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CachedNetworkImage(
+                      imageUrl: property.images.isNotEmpty
+                          ? property.images.first
+                          : 'https://placehold.co/400/grey/white?text=No+Image',
+                      fit: BoxFit.cover,
+                      memCacheWidth: 400,
+                    ),
+                    Positioned.fill(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [Colors.black.withOpacity(0.4), Colors.transparent],
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
+            const SizedBox(width: 14),
             // Content Section
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    // Top: Type Chip
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: theme.primaryColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        property.type.toUpperCase(),
-                        style: GoogleFonts.poppins(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: theme.primaryColor),
-                      ),
+                    // Top: Type Chip & Status
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: theme.primaryColor.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            property.type.toUpperCase(),
+                            style: GoogleFonts.poppins(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: theme.primaryColor,
+                                letterSpacing: 0.5),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: property.isForSale ? Colors.orange.withOpacity(0.15) : Colors.blue.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            property.isForSale ? 'SALE' : 'RENT',
+                            style: GoogleFonts.poppins(
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              color: property.isForSale ? Colors.orange : Colors.blue,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     // Middle: Title
                     Text(
@@ -763,49 +791,24 @@ class _MapScreenState extends State<MapScreen>
                         fontWeight: FontWeight.bold,
                         fontSize: 15,
                         color: theme.textTheme.bodyLarge?.color,
+                        letterSpacing: -0.2,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    // Bottom: Price & Status
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Flexible(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              property.displayPrice,
-                              style: GoogleFonts.poppins(
-                                color: theme.primaryColor,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 18,
-                              ),
-                            ),
-                          ),
+                    // Bottom: Price
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', ''),
+                        style: GoogleFonts.poppins(
+                          color: theme.primaryColor,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 18,
+                          letterSpacing: -0.5,
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: property.isForSale
-                                ? Colors.orange.withOpacity(0.15)
-                                : Colors.blue.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            property.isForSale ? 'SALE' : 'RENT',
-                            style: GoogleFonts.poppins(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: property.isForSale
-                                  ? Colors.orange
-                                  : Colors.blue,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ],
                 ),
@@ -825,98 +828,103 @@ class _MapScreenState extends State<MapScreen>
     return _BouncingCard(
       onTap: () => _handleMarkerTap(hotel),
       child: Container(
-        height: 130,
+        height: 140, // ✨ Matches property card height
+        padding: const EdgeInsets.all(10), // ✨ Inner padding for the floating card effect
         decoration: BoxDecoration(
           color: theme.cardColor,
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(28),
           border: isSelected
               ? Border.all(color: theme.primaryColor, width: 2)
-              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
+              : Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.04), width: 1.5),
           boxShadow: [
-            if (!isDark && !isSelected)
+            if (!isDark)
               BoxShadow(
-                color: Colors.black.withOpacity(0.04),
-                blurRadius: 15,
-                offset: const Offset(0, 5),
+                color: isSelected ? theme.primaryColor.withOpacity(0.15) : Colors.black.withOpacity(0.06),
+                blurRadius: 24,
+                spreadRadius: -4,
+                offset: const Offset(0, 8),
               )
           ],
         ),
         child: Row(
           children: [
-            // Image Section
+            // ✨ SUPER MODERN IMAGE WITH GAP & STROKE
             Container(
-              width: 130,
-              height: 130,
+              width: 120,
+              height: double.infinity,
+              padding: const EdgeInsets.all(4), // ✨ The gap between the blue stroke and the image
               decoration: BoxDecoration(
-                borderRadius:
-                    const BorderRadius.horizontal(left: Radius.circular(24)),
-                image: DecorationImage(
-                  image: CachedNetworkImageProvider(
-                    hotel.images.isNotEmpty
-                        ? hotel.images.first
-                        : 'https://placehold.co/400/grey/white?text=No+Image',
-                  ),
-                  fit: BoxFit.cover,
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isSelected ? theme.primaryColor : Colors.blue, // The requested blue stroke
+                  width: 2.0,
                 ),
               ),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(24)),
-                        gradient: LinearGradient(
-                          colors: [
-                            Colors.black.withOpacity(0.5),
-                            Colors.transparent
-                          ],
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                        ),
-                      ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(15), // Snug inside the gap
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CachedNetworkImage(
+                      imageUrl: hotel.images.isNotEmpty
+                          ? hotel.images.first
+                          : 'https://placehold.co/400/grey/white?text=No+Image',
+                      fit: BoxFit.cover,
+                      memCacheWidth: 400,
                     ),
-                  ),
-                  // ✅ Glassmorphism Rating Badge
-                  Positioned(
-                    bottom: 10,
-                    left: 10,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.2),
-                            border: Border.all(color: Colors.white.withOpacity(0.3)),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.star_rounded,
-                                  color: Colors.amber, size: 14),
-                              const SizedBox(width: 4),
-                              Text(
-                                hotel.rating.toStringAsFixed(1),
-                                style: GoogleFonts.poppins(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 11),
-                              ),
-                            ],
+                    Positioned.fill(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [Colors.black.withOpacity(0.6), Colors.transparent],
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
                           ),
                         ),
                       ),
                     ),
-                  )
-                ],
+                    // ✅ Glassmorphism Rating Badge inside image
+                    Positioned(
+                      bottom: 6,
+                      left: 6,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.25),
+                              border: Border.all(color: Colors.white.withOpacity(0.4)),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.star_rounded, color: Colors.amber, size: 12),
+                                const SizedBox(width: 4),
+                                Text(
+                                  hotel.rating.toStringAsFixed(1),
+                                  style: GoogleFonts.poppins(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 10),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  ],
+                ),
               ),
             ),
-            // Content
+            const SizedBox(width: 14),
+            // Content Section
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -928,8 +936,9 @@ class _MapScreenState extends State<MapScreen>
                           hotel.name,
                           style: GoogleFonts.poppins(
                             fontWeight: FontWeight.bold,
-                            fontSize: 16,
+                            fontSize: 15,
                             color: theme.textTheme.bodyLarge?.color,
+                            letterSpacing: -0.2,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -937,8 +946,7 @@ class _MapScreenState extends State<MapScreen>
                         const SizedBox(height: 4),
                         Row(
                           children: [
-                            Icon(Icons.location_on_rounded,
-                                color: Colors.grey[500], size: 14),
+                            Icon(Icons.location_on_rounded, color: Colors.grey[500], size: 13),
                             const SizedBox(width: 4),
                             Expanded(
                               child: Text(
@@ -959,31 +967,40 @@ class _MapScreenState extends State<MapScreen>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              "Starts from",
-                              style: GoogleFonts.poppins(
-                                  fontSize: 10, color: Colors.grey[500], fontWeight: FontWeight.w500),
-                            ),
-                            Text(
-                              hotel.displayPrice.replaceAll('/ night', ''),
-                              style: GoogleFonts.poppins(
-                                color: theme.primaryColor,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 18,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                "Starts from",
+                                style: GoogleFonts.poppins(
+                                    fontSize: 10, color: Colors.grey[500], fontWeight: FontWeight.w500),
                               ),
-                            ),
-                          ],
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  hotel.displayPrice.replaceAll('/ night', ''),
+                                  style: GoogleFonts.poppins(
+                                    color: theme.primaryColor,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 18,
+                                    letterSpacing: -0.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                              color: theme.primaryColor.withOpacity(0.1),
-                              shape: BoxShape.circle),
-                          child: Icon(Icons.arrow_forward_ios_rounded,
-                              size: 14, color: theme.primaryColor),
+                              color: isDark ? Colors.white10 : Colors.grey.shade50,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: isDark ? Colors.white24 : Colors.grey.shade200)
+                          ),
+                          child: Icon(Icons.arrow_forward_rounded,
+                              size: 16, color: isDark ? Colors.grey[400] : Colors.grey[600]),
                         )
                       ],
                     ),

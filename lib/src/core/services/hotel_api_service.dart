@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
@@ -42,7 +43,7 @@ class ApiResponse<T> {
 /// Centralized Hotel & Hospitality API Service
 class HotelApiService {
   // Base URL pointing to Next.js API Routes
-  static const String _baseUrl = 'https://guriup.com/api';
+    static const String _baseUrl = 'https://www.guriup.com/api';
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
@@ -62,12 +63,16 @@ class HotelApiService {
     if (currentUser != null) {
       try {
         final String? token = await currentUser.getIdToken();
-        if (token != null) {
+        if (token != null && token.isNotEmpty) {
           headers['Authorization'] = 'Bearer $token';
+        } else {
+          debugPrint("HotelApiService Warning: Retrieved token is empty.");
         }
       } catch (e) {
-        // Fallback if token refresh fails
+        debugPrint("HotelApiService Token Error: $e");
       }
+    } else {
+      debugPrint("HotelApiService Error: currentUser is null when building headers.");
     }
 
     return headers;
@@ -469,6 +474,32 @@ class HotelApiService {
     );
   }
 
+  /// Quick-update for booking status (Confirm / Cancel from Dashboard)
+  Future<ApiResponse<void>> updateBookingStatus({
+    required String bookingId,
+    required String status,
+  }) async {
+    try {
+      final uri = Uri.parse('$_baseUrl/bookings');
+      final headers = await _getHeaders(isJson: true);
+      
+      final payload = {
+        'id': bookingId,
+        '_id': bookingId,
+        'status': status,
+      };
+
+      final response = await http.patch(uri, headers: headers, body: jsonEncode(payload));
+
+      if (response.statusCode == 200) {
+        return ApiResponse.success(null, message: 'Booking status updated to $status.');
+      }
+      return ApiResponse.error(_parseErrorMessage(response), statusCode: response.statusCode);
+    } catch (e) {
+      return ApiResponse.error("Network Exception: $e");
+    }
+  }
+
   /// Delete Booking (Admin only)
   Future<ApiResponse<void>> deleteBooking(String bookingId, String hotelId) async {
     try {
@@ -731,7 +762,7 @@ class HotelApiService {
   // ===========================================================================
 
   /// Get Hotel Analytics Data
-  Future<ApiResponse<Map<String, dynamic>>> getHotelAnalytics(String hotelId) async {
+  Future<ApiResponse<Map<String, dynamic>>> getHotelAnalytics({required String hotelId}) async {
     try {
       final uri = Uri.parse('$_baseUrl/analytics?hotelId=$hotelId');
       final headers = await _getHeaders(isJson: false);

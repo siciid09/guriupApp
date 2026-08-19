@@ -2,24 +2,26 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
-import 'package:guriup/src/features/hotels/bookingman.dart';
 import 'package:intl/intl.dart';
 
 // --- PROJECT IMPORTS ---
 import 'package:guriup/src/core/language_provider.dart';
-//import 'package:guriup/src/features/admin/screens/newdash/bookingman.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
+import 'package:guriup/src/features/admin/screens/bookingman.dart';
+import 'package:guriup/src/features/admin/screens/newdash/roomsman.dart';
+import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
 import 'package:guriup/src/features/admin/screens/plans.dart';
-//import 'package:guriup/src/features/subscription/subscription_screen.dart';
 
 class OverviewTab extends StatefulWidget {
   final String hotelId;
   final String planTier;
+  final Function(int)? onNavigateTab; // Added to control bottom nav
 
   const OverviewTab({
     super.key,
     required this.hotelId,
     this.planTier = 'free',
+    this.onNavigateTab,
   });
 
   @override
@@ -29,12 +31,17 @@ class OverviewTab extends StatefulWidget {
 class _OverviewTabState extends State<OverviewTab> {
   bool _isLoading = true;
 
-  // --- REAL DATA STATES ---
-  int _totalBookings = 0;
-  int _activeRooms = 0;
-  double _todaysRevenue = 0.0;
-  int _newLeadsToday = 0;
+  // --- REAL COMPUTED METRICS (MATCHING WEB) ---
+  int _todayArrivals = 0;
+  int _todayDepartures = 0;
+  int _occupancyRate = 0;
+  int _occupiedRoomsCount = 0; // Added for context string
+  int _cleaningRoomsCount = 0; // Dynamic cleaning count
+  double _monthlyRevenue = 0.0;
+  int _totalRoomsCount = 0;
 
+  // --- LIST DATA ---
+  List<Map<String, dynamic>> _pendingBookings = [];
   List<Map<String, dynamic>> _recentBookings = [];
   List<Map<String, dynamic>> _recentLeads = [];
   List<Map<String, dynamic>> _recentChats = [];
@@ -45,80 +52,117 @@ class _OverviewTabState extends State<OverviewTab> {
     _fetchOverviewData();
   }
 
+  DateTime? _parseDate(dynamic dateVal) {
+    if (dateVal == null) return null;
+    if (dateVal is Timestamp) return dateVal.toDate();
+    if (dateVal is DateTime) return dateVal;
+    return DateTime.tryParse('$dateVal');
+  }
+
   Future<void> _fetchOverviewData() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
 
     try {
       final now = DateTime.now();
-      final startOfDay = DateTime(now.year, now.month, now.day);
+      final today = DateTime(now.year, now.month, now.day);
+      final api = HotelApiService();
 
-      // 1. FETCH BOOKINGS & REVENUE
-      final bookingsSnap = await FirebaseFirestore.instance
-          .collection('bookings')
-          .where('hotelId', isEqualTo: widget.hotelId)
-          .orderBy('createdAt', descending: true)
-          .get();
+      // 1. FETCH ROOMS (FOR OCCUPANCY CALCULATION)
+      final roomsRes = await api.getRooms(widget.hotelId);
+      final roomsList = roomsRes.data ?? [];
+      final totalRooms = roomsList.fold<int>(0, (sum, r) => sum + (int.tryParse('${r['roomCount'] ?? 1}') ?? 1));
 
-      int tBookings = 0;
-      double tRevToday = 0.0;
+      // 1b. FETCH PHYSICAL ROOMS (FOR DYNAMIC HOUSEKEEPING/CLEANING STATUS)
+      int cleaningCount = 0;
+      final physicalRoomsRes = await api.getPhysicalRooms(hotelId: widget.hotelId);
+      if (physicalRoomsRes.isSuccess && physicalRoomsRes.data != null) {
+        for (var pr in physicalRoomsRes.data!) {
+          final hk = '${pr['housekeepingStatus'] ?? ''}'.toLowerCase();
+          if (hk == 'cleaning' || hk == 'dirty' || hk == 'maintenance') {
+            cleaningCount++;
+          }
+        }
+      }
+
+      // 2. FETCH BOOKINGS VIA API
+      final bookingsRes = await api.getBookings(hotelId: widget.hotelId);
+      final bookingsList = bookingsRes.data ?? [];
+
+      int arrivals = 0;
+      int departures = 0;
+      int occupiedRooms = 0;
+      double mtdRev = 0.0;
+
+      List<Map<String, dynamic>> pending = [];
       List<Map<String, dynamic>> recBookings = [];
 
-      for (var doc in bookingsSnap.docs) {
-        final data = doc.data();
-        data['id'] = doc.id;
-        tBookings++;
+      for (var raw in bookingsList) {
+        if (raw == null) continue;
+        final data = Map<String, dynamic>.from(raw);
+        final status = '${data['status'] ?? 'pending'}'.toLowerCase();
+        
+        final checkIn = _parseDate(data['checkIn'] ?? data['checkInDate']);
+        final checkOut = _parseDate(data['checkOut'] ?? data['checkOutDate']);
+        final createdAt = _parseDate(data['createdAt']);
 
-        if (recBookings.length < 5) {
+        // Revenue (Confirmed / Checked-in / Checked-out in current month)
+        if (['confirmed', 'checked-in', 'checked-out', 'paid'].contains(status)) {
+          if (createdAt != null && createdAt.month == now.month && createdAt.year == now.year) {
+            final amt = data['totalAmount'] ?? data['totalPrice'] ?? 0.0;
+            mtdRev += double.tryParse('$amt') ?? 0.0;
+          }
+        }
+
+        // Arrivals Today
+        if (checkIn != null) {
+          final checkInOnly = DateTime(checkIn.year, checkIn.month, checkIn.day);
+          if (checkInOnly.isAtSameMomentAs(today) && ['pending', 'confirmed'].contains(status)) {
+            arrivals++;
+          }
+        }
+
+        // Departures Today
+        if (checkOut != null) {
+          final checkOutOnly = DateTime(checkOut.year, checkOut.month, checkOut.day);
+          if (checkOutOnly.isAtSameMomentAs(today) && status == 'checked-in') {
+            departures++;
+          }
+        }
+
+        // Currently Occupied
+        if (status == 'checked-in') {
+          occupiedRooms++;
+        }
+
+        // Collect Pending Bookings
+        if (status == 'pending') {
+          pending.add(data);
+        }
+
+        if (recBookings.length < 6) {
           recBookings.add(data);
         }
-
-        String status = (data['paymentStatus'] ?? data['status'] ?? 'pending')
-            .toString()
-            .toLowerCase();
-        Timestamp? createdAt = data['createdAt'];
-
-        if (createdAt != null &&
-            ['confirmed', 'paid', 'checked-in', 'completed'].contains(status)) {
-          if (createdAt.toDate().isAfter(startOfDay)) {
-            tRevToday += (data['totalAmount'] ?? 0.0) as num;
-          }
-        }
       }
 
-      // 2. FETCH ACTIVE ROOMS
-      final roomsSnap = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('rooms')
-          .where('status',
-              isEqualTo: 'published') // Updated to match actual db status
-          .get();
+      // Fix: Clamp occupancy to a maximum of 100% to prevent overbooking visual bugs
+      final occRate = totalRooms > 0 ? ((occupiedRooms / totalRooms) * 100).clamp(0, 100).round() : 0;
 
-      // 3. FETCH LEADS
-      final analyticsSnap = await FirebaseFirestore.instance
-          .collection('analytics_views')
-          .where('hotelId', isEqualTo: widget.hotelId)
-          .orderBy('timestamp', descending: true)
-          .get();
-
-      int leadsToday = 0;
+      // 3. FETCH LEADS VIA API
+      final analyticsData = await api.getHotelAnalytics(hotelId: widget.hotelId);
       List<Map<String, dynamic>> recLeads = [];
 
-      for (var doc in analyticsSnap.docs) {
-        final data = doc.data();
-        final type = data['type'];
-
-        if (type == 'click_whatsapp' || type == 'click_call') {
-          Timestamp? ts = data['timestamp'];
-          if (ts != null) {
-            if (ts.toDate().isAfter(startOfDay)) leadsToday++;
-            if (recLeads.length < 5) recLeads.add(data);
+      if (analyticsData.isSuccess && analyticsData.data != null) {
+        final recentEvents = analyticsData.data!['recentEvents'] as List? ?? [];
+        for (var event in recentEvents) {
+          final type = event['type'];
+          if (type == 'click_whatsapp' || type == 'click_call') {
+            if (recLeads.length < 5) recLeads.add(Map<String, dynamic>.from(event));
           }
         }
       }
 
-      // 4. FETCH LATEST CHATS
+      // 4. FETCH CHATS VIA FIRESTORE
       final chatsSnap = await FirebaseFirestore.instance
           .collection('chats')
           .where('hotelId', isEqualTo: widget.hotelId)
@@ -128,11 +172,15 @@ class _OverviewTabState extends State<OverviewTab> {
 
       if (mounted) {
         setState(() {
-          _totalBookings = tBookings;
-          _todaysRevenue = tRevToday;
+          _totalRoomsCount = totalRooms;
+          _todayArrivals = arrivals;
+          _todayDepartures = departures;
+          _occupancyRate = occRate;
+          _occupiedRoomsCount = occupiedRooms;
+          _cleaningRoomsCount = cleaningCount;
+          _monthlyRevenue = mtdRev;
+          _pendingBookings = pending;
           _recentBookings = recBookings;
-          _activeRooms = roomsSnap.docs.length;
-          _newLeadsToday = leadsToday;
           _recentLeads = recLeads;
           _recentChats = chatsSnap.docs.map((d) => d.data()).toList();
           _isLoading = false;
@@ -144,31 +192,54 @@ class _OverviewTabState extends State<OverviewTab> {
     }
   }
 
-  // --- SMART EXTRACTORS ---
+  // --- QUICK ACTION STATUS UPDATE ---
+  Future<void> _updateBookingStatus(String bookingId, String newStatus) async {
+    try {
+      final api = HotelApiService();
+      await api.updateBookingStatus(bookingId: bookingId, status: newStatus);
+
+      // Optimistic UI state update
+      setState(() {
+        _pendingBookings.removeWhere((b) => (b['id'] ?? b['_id']) == bookingId);
+        for (var b in _recentBookings) {
+          if ((b['id'] ?? b['_id']) == bookingId) {
+            b['status'] = newStatus;
+          }
+        }
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text("Booking marked as ${newStatus.toUpperCase()}"),
+          backgroundColor: const Color(0xFF0F172A),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Failed to update status. Please try again.")),
+      );
+    }
+  }
+
   String _getName(Map<String, dynamic> data) {
-    return data['customerName'] ??
-        data['guestName'] ??
-        data['userName'] ??
-        'Unknown Guest';
+    final name = data['guestName'] ?? data['customerName'] ?? data['userName'];
+    if (name == null || '$name'.trim().isEmpty) return 'Guest';
+    return '$name';
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final textColor = theme.textTheme.bodyLarge?.color;
-
-    // SECURE PLAN CHECK
-    final bool isPro =
-        PlanConfig.getLimits(PlanConfig.parseTier(widget.planTier))
-            .canAccessAnalytics;
+    final isPro = PlanConfig.getLimits(PlanConfig.parseTier(widget.planTier)).canAccessAnalytics;
 
     if (_isLoading) {
-      return Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        body: const Center(
-            child: CircularProgressIndicator(
-                color: Color(0xFF2563EB), strokeWidth: 3)),
+      return const Scaffold(
+        backgroundColor: Color(0xFFF8FAFC),
+        body: Center(
+          child: CircularProgressIndicator(color: Color(0xFF2563EB), strokeWidth: 3),
+        ),
       );
     }
 
@@ -177,21 +248,31 @@ class _OverviewTabState extends State<OverviewTab> {
       appBar: AppBar(
         automaticallyImplyLeading: false,
         backgroundColor: const Color(0xFFF8FAFC),
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
+        titleSpacing: 20,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(DateFormat('EEEE, MMM d').format(DateTime.now()),
-                style: GoogleFonts.plusJakartaSans(
-                    color: const Color(0xFF94A3B8),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2)),
-            Text(context.tr('dashboard_overview') ?? "Dashboard Overview",
-                style: GoogleFonts.plusJakartaSans(
-                    color: const Color(0xFF1E293B),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 24)),
+            Text(
+              DateFormat('EEEE, MMM d').format(DateTime.now()).toUpperCase(),
+              style: GoogleFonts.plusJakartaSans(
+                color: const Color(0xFF94A3B8),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${context.tr('dashboard_overview') ?? "Today's Overview"}',
+              style: GoogleFonts.plusJakartaSans(
+                color: const Color(0xFF0F172A),
+                fontWeight: FontWeight.w900,
+                fontSize: 22,
+                letterSpacing: -0.5,
+              ),
+            ),
           ],
         ),
       ),
@@ -199,248 +280,286 @@ class _OverviewTabState extends State<OverviewTab> {
         onRefresh: _fetchOverviewData,
         color: const Color(0xFF2563EB),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           physics: const AlwaysScrollableScrollPhysics(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // --- 1. SUPER MODERN COLORED DATA CARDS ---
+              // ================= 0. QUICK ACTIONS =================
+              _buildSectionHeader("Quick Actions"),
+              const SizedBox(height: 12),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: [
+                    _QuickActionButton(
+                      icon: Icons.meeting_room_outlined, 
+                      label: "Manage Rooms", 
+                      onTap: () {
+                        if (widget.onNavigateTab != null) {
+                          widget.onNavigateTab!(3); // Index 3 is Rooms
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 12),
+                    _QuickActionButton(
+                      icon: Icons.book_online_rounded, 
+                      label: "View Bookings", 
+                      onTap: () {
+                        if (widget.onNavigateTab != null) {
+                          widget.onNavigateTab!(2); // Index 2 is Bookings
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 12),
+                    _QuickActionButton(
+                      icon: Icons.calendar_month_outlined, 
+                      label: "View Calendar", 
+                      onTap: () {
+                        if (widget.onNavigateTab != null) {
+                          widget.onNavigateTab!(2); // Calendar goes to Bookings
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+
+              // ================= 1. TODAY'S OVERVIEW =================
+              _buildSectionHeader("Today's Overview"),
+              const SizedBox(height: 12),
               GridView.count(
                 crossAxisCount: 2,
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 16,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                childAspectRatio: 1.1,
+                childAspectRatio: 1.15,
                 children: [
-                  _SuperCard(
-                    title: "Total Bookings",
-                    value: _totalBookings.toString(),
-                    icon: Icons.calendar_month_rounded,
-                    gradient: const [Color(0xFF3B82F6), Color(0xFF2563EB)],
-                    isLocked: false,
+                  _StatCard(
+                    title: "Arrivals Today",
+                    value: "$_todayArrivals",
+                    icon: Icons.flight_land_rounded,
+                    iconColor: const Color(0xFF2563EB),
+                    iconBg: const Color(0xFFEFF6FF),
                   ),
-                  _SuperCard(
-                    title: "Active Rooms",
-                    value: _activeRooms.toString(),
-                    icon: Icons.meeting_room_rounded,
-                    gradient: const [Color(0xFFA855F7), Color(0xFF7E22CE)],
-                    isLocked: false,
+                  _StatCard(
+                    title: "Departures Today",
+                    value: "$_todayDepartures",
+                    icon: Icons.flight_takeoff_rounded,
+                    iconColor: const Color(0xFFEA580C),
+                    iconBg: const Color(0xFFFFF7ED),
                   ),
-                  _SuperCard(
-                    title: "Today's Revenue",
-                    value: NumberFormat.currency(symbol: '\$')
-                        .format(_todaysRevenue),
-                    icon: Icons.account_balance_wallet_rounded,
-                    gradient: const [Color(0xFF10B981), Color(0xFF059669)],
-                    isLocked: !isPro,
+                  _StatCard(
+                    title: "Occupancy Rate",
+                    value: "$_occupancyRate%",
+                    subValue: "$_occupiedRoomsCount of $_totalRoomsCount rooms occupied",
+                    icon: Icons.bed_rounded,
+                    iconColor: const Color(0xFF10B981),
+                    iconBg: const Color(0xFFECFDF5),
                   ),
-                  _SuperCard(
-                    title: "New Leads",
-                    value: _newLeadsToday.toString(),
-                    icon: Icons.auto_graph_rounded,
-                    gradient: const [Color(0xFFF59E0B), Color(0xFFD97706)],
+                  _StatCard(
+                    title: "MTD Revenue",
+                    value: NumberFormat.currency(symbol: '\$', decimalDigits: 0).format(_monthlyRevenue),
+                    icon: Icons.attach_money_rounded,
+                    iconColor: const Color(0xFF8B5CF6),
+                    iconBg: const Color(0xFFFAF5FF),
                     isLocked: !isPro,
                   ),
                 ],
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 28),
 
-              // --- 2. RECENT BOOKINGS ---
-              _buildSectionHeader("Recent Bookings", onAction: () {
-                Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) =>
-                            BookingsDashboardScreen(hotelId: widget.hotelId)));
-              }),
-              const SizedBox(height: 16),
-              if (_recentBookings.isEmpty)
-                _buildEmptyState(
-                    "No recent bookings yet.", Icons.event_busy_rounded)
-              else
+              // ================= 2. NEEDS ACTION (ACTIONABLE LIST) =================
+              if (_pendingBookings.isNotEmpty) ...[
+                _buildSectionHeader("Needs Action", count: _pendingBookings.length),
+                const SizedBox(height: 12),
                 Container(
-                  decoration: _modernBoxDecoration(),
+                  decoration: _cardBoxDecoration(),
                   child: ListView.separated(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: _recentBookings.length,
-                    separatorBuilder: (context, index) =>
-                        const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                    itemCount: _pendingBookings.take(4).length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
                     itemBuilder: (context, index) {
-                      final booking = _recentBookings[index];
-                      final status = booking['status'] ?? 'pending';
-                      final guestName = _getName(booking);
-                      final amount = booking['totalAmount'] ?? 0;
-                      final initials = guestName.length > 1
-                          ? guestName.substring(0, 2).toUpperCase()
-                          : '?';
+                      final b = _pendingBookings[index];
+                      final rawId = b['id'] ?? b['_id'];
+                      final bId = rawId != null ? '$rawId' : 'unknown';
+                      final guestName = _getName(b);
+                      final roomName = '${b['roomName'] ?? 'Standard Room'}';
+                      final price = b['totalPrice'] ?? b['totalAmount'] ?? 0;
+                      
+                      final checkIn = _parseDate(b['checkIn'] ?? b['checkInDate']);
+                      final checkOut = _parseDate(b['checkOut'] ?? b['checkOutDate']);
+                      final inStr = checkIn != null ? DateFormat('MMM d').format(checkIn) : 'TBD';
+                      final outStr = checkOut != null ? DateFormat('MMM d').format(checkOut) : 'TBD';
+                      final shortId = bId.length > 6 ? bId.substring(bId.length - 6) : bId;
 
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 8),
-                        onTap: () {
-                          Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) => BookingsDashboardScreen(
-                                      hotelId: widget.hotelId)));
-                        },
-                        leading: CircleAvatar(
-                          radius: 22,
-                          backgroundColor: const Color(0xFFDBEAFE),
-                          child: Text(initials,
+                      return Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  guestName,
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 14,
+                                    color: const Color(0xFF0F172A),
+                                  ),
+                                ),
+                                Text(
+                                  "#$shortId",
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF94A3B8),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              "$inStr → $outStr  •  $roomName",
                               style: GoogleFonts.plusJakartaSans(
-                                  color: const Color(0xFF2563EB),
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13)),
+                                fontSize: 13,
+                                color: const Color(0xFF64748B),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      "\$$price",
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 15,
+                                        color: const Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const _StatusBadge(status: "pending"),
+                                  ],
+                                ),
+                                Row(
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () => _updateBookingStatus(bId, 'cancelled'),
+                                      child: Text(
+                                        "Decline",
+                                        style: GoogleFonts.plusJakartaSans(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13,
+                                          color: const Color(0xFFEF4444),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    GestureDetector(
+                                      onTap: () => _updateBookingStatus(bId, 'confirmed'),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF10B981),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          "Confirm",
+                                          style: GoogleFonts.plusJakartaSans(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 12,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              ],
+                            )
+                          ],
                         ),
-                        title: Text(guestName,
-                            style: GoogleFonts.plusJakartaSans(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                                color: const Color(0xFF1E293B))),
-                        subtitle: Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                              "Status: ${status.toString().toUpperCase()}",
-                              style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: _getStatusColor(status))),
-                        ),
-                        trailing: Text("\$$amount",
-                            style: GoogleFonts.plusJakartaSans(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 16,
-                                color: const Color(0xFF0F172A))),
                       );
                     },
                   ),
                 ),
-              const SizedBox(height: 32),
+                const SizedBox(height: 28),
+              ],
 
-              // --- 3. LATEST LEADS ---
-              _buildSectionHeader("Latest Leads"),
-              const SizedBox(height: 16),
-              Stack(
-                children: [
-                  if (_recentLeads.isEmpty && isPro)
-                    _buildEmptyState(
-                        "No leads generated yet.", Icons.query_stats_rounded)
-                  else
-                    Container(
-                      decoration: _modernBoxDecoration(),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount:
-                            _recentLeads.isEmpty ? 2 : _recentLeads.length,
-                        separatorBuilder: (context, index) =>
-                            const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                        itemBuilder: (context, index) {
-                          final isWa = isPro
-                              ? _recentLeads[index]['type'] == 'click_whatsapp'
-                              : (index % 2 == 0);
-                          final leadColor = isWa
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFF2563EB);
-
-                          return ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 20, vertical: 8),
-                            leading: Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                  color: leadColor.withOpacity(0.1),
-                                  borderRadius: BorderRadius.circular(12)),
-                              child: Icon(
-                                  isWa
-                                      ? Icons.mark_chat_unread_rounded
-                                      : Icons.phone_in_talk_rounded,
-                                  color: leadColor,
-                                  size: 20),
-                            ),
-                            title: Text(
-                                isWa ? "WhatsApp Inquiry" : "Direct Phone Call",
-                                style: GoogleFonts.plusJakartaSans(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 14,
-                                    color: const Color(0xFF1E293B))),
-                            subtitle: Text("From Hotel Listing Profile",
-                                style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 12,
-                                    color: const Color(0xFF64748B),
-                                    fontWeight: FontWeight.w600)),
-                            trailing: const Icon(
-                                Icons.arrow_forward_ios_rounded,
-                                size: 14,
-                                color: Color(0xFFCBD5E1)),
-                          );
-                        },
-                      ),
-                    ),
-                  if (!isPro)
-                    _buildModernLockOverlay("Upgrade to view lead sources"),
-                ],
+              // ================= 3. TODAY'S ACTIVITY =================
+              _buildSectionHeader("Today's Activity"),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: _cardBoxDecoration(),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _ActivityPill("$_todayArrivals Arrivals", Icons.login_rounded, const Color(0xFF2563EB)),
+                    _ActivityPill("$_todayDepartures Departures", Icons.logout_rounded, const Color(0xFFEA580C)),
+                    _ActivityPill("$_occupiedRoomsCount In-House", Icons.home_rounded, const Color(0xFF10B981)),
+                    _ActivityPill("${_totalRoomsCount > _occupiedRoomsCount ? _totalRoomsCount - _occupiedRoomsCount : 0} Available", Icons.check_circle_outline_rounded, const Color(0xFF8B5CF6)),
+                    _ActivityPill("$_cleaningRoomsCount Cleaning", Icons.cleaning_services_rounded, const Color(0xFFF59E0B)),
+                  ],
+                ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 48),
 
-              // --- 4. RECENT MESSAGES ---
+              // ================= 5. RECENT MESSAGES =================
               _buildSectionHeader("Recent Messages"),
-              const SizedBox(height: 16),
-              Stack(
-                children: [
-                  if (_recentChats.isEmpty && isPro)
-                    _buildEmptyState("No recent messages.",
-                        Icons.chat_bubble_outline_rounded)
-                  else
-                    Container(
-                      decoration: _modernBoxDecoration(),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount:
-                            _recentChats.isEmpty ? 2 : _recentChats.length,
-                        separatorBuilder: (context, index) =>
-                            const Divider(height: 1, color: Color(0xFFF1F5F9)),
-                        itemBuilder: (context, index) {
-                          final chat = isPro
-                              ? _recentChats[index]
-                              : {
-                                  'guestName': 'Locked Guest',
-                                  'lastMessage': 'Locked message content...'
-                                };
-                          return ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 20, vertical: 8),
-                            leading: const CircleAvatar(
-                                backgroundColor: Color(0xFFF1F5F9),
-                                child: Icon(Icons.person_rounded,
-                                    color: Color(0xFF94A3B8))),
-                            title: Text(chat['guestName'] ?? 'Guest',
-                                style: GoogleFonts.plusJakartaSans(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 14,
-                                    color: const Color(0xFF1E293B))),
-                            subtitle: Text(chat['lastMessage'] ?? '',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.plusJakartaSans(
-                                    fontSize: 13,
-                                    color: const Color(0xFF64748B),
-                                    fontWeight: FontWeight.w500)),
-                            trailing: const Icon(Icons.chevron_right_rounded,
-                                color: Color(0xFFCBD5E1)),
-                          );
-                        },
-                      ),
-                    ),
-                  if (!isPro)
-                    _buildModernLockOverlay("Upgrade to view direct chats"),
-                ],
-              ),
-              const SizedBox(height: 60),
+              const SizedBox(height: 12),
+              if (_recentChats.isEmpty)
+                _buildEmptyState("No messages yet.", Icons.chat_bubble_outline_rounded)
+              else
+                Container(
+                  decoration: _cardBoxDecoration(),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: _recentChats.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                    itemBuilder: (context, index) {
+                      final chat = _recentChats[index];
+                      return ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFEFF6FF),
+                          child: Icon(Icons.person_rounded, color: Color(0xFF2563EB), size: 20),
+                        ),
+                        title: Text(
+                          _getName(chat), // Now uses your safe string parser
+                          style: GoogleFonts.plusJakartaSans(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                            color: const Color(0xFF0F172A),
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${chat['lastMessage'] ?? 'Sent a message'}', // Safely interpolated
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 12,
+                            color: const Color(0xFF64748B),
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFFCBD5E1)),
+                      );
+                    },
+                  ),
+                ),
+              const SizedBox(height: 48),
             ],
           ),
         ),
@@ -448,51 +567,70 @@ class _OverviewTabState extends State<OverviewTab> {
     );
   }
 
-  // --- UI HELPERS ---
+  // --- HELPERS & DECORATIONS ---
 
-  Widget _buildSectionHeader(String title, {VoidCallback? onAction}) {
+  Widget _buildSectionHeader(String title, {int? count, VoidCallback? onAction}) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Row(
           children: [
-            Container(
-                width: 4,
-                height: 18,
+            Text(
+              title,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+                color: const Color(0xFF0F172A),
+                letterSpacing: -0.3,
+              ),
+            ),
+            if (count != null && count > 0) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
-                    color: const Color(0xFF2563EB),
-                    borderRadius: BorderRadius.circular(4))),
-            const SizedBox(width: 10),
-            Text(title,
-                style: GoogleFonts.plusJakartaSans(
-                    fontSize: 18,
+                  color: const Color(0xFFEF4444),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  "$count",
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 10,
                     fontWeight: FontWeight.w900,
-                    color: const Color(0xFF0F172A))),
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ]
           ],
         ),
         if (onAction != null)
           GestureDetector(
             onTap: onAction,
-            child: Text("View All",
-                style: GoogleFonts.plusJakartaSans(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: const Color(0xFF2563EB))),
-          )
+            child: Text(
+              "View All",
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFF2563EB),
+              ),
+            ),
+          ),
       ],
     );
   }
 
-  BoxDecoration _modernBoxDecoration() {
+  BoxDecoration _cardBoxDecoration() {
     return BoxDecoration(
       color: Colors.white,
       borderRadius: BorderRadius.circular(24),
-      border: Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+      border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
       boxShadow: [
         BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 20,
-            offset: const Offset(0, 10))
+          color: Colors.black.withOpacity(0.02),
+          blurRadius: 16,
+          offset: const Offset(0, 6),
+        ),
       ],
     );
   }
@@ -500,23 +638,24 @@ class _OverviewTabState extends State<OverviewTab> {
   Widget _buildEmptyState(String msg, IconData icon) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(40),
+      padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-              color: const Color(0xFFE2E8F0), style: BorderStyle.solid)),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+      ),
       child: Column(
         children: [
-          Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                  color: Color(0xFFF1F5F9), shape: BoxShape.circle),
-              child: Icon(icon, size: 32, color: const Color(0xFF94A3B8))),
-          const SizedBox(height: 16),
-          Text(msg,
-              style: GoogleFonts.plusJakartaSans(
-                  color: const Color(0xFF64748B), fontWeight: FontWeight.w700)),
+          Icon(icon, size: 28, color: const Color(0xFFCBD5E1)),
+          const SizedBox(height: 10),
+          Text(
+            msg,
+            style: GoogleFonts.plusJakartaSans(
+              color: const Color(0xFF94A3B8),
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ],
       ),
     );
@@ -527,125 +666,85 @@ class _OverviewTabState extends State<OverviewTab> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+          filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
           child: Container(
-            color: Colors.white.withOpacity(0.4),
-            child: Center(
-              child: Container(
-                margin: const EdgeInsets.symmetric(horizontal: 32),
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(24),
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black.withOpacity(0.05),
-                          blurRadius: 20,
-                          offset: const Offset(0, 10))
-                    ]),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                            color: const Color(0xFFFEF3C7),
-                            borderRadius: BorderRadius.circular(16)),
-                        child: const Icon(Icons.lock_rounded,
-                            size: 28, color: Color(0xFFD97706))),
-                    const SizedBox(height: 16),
-                    Text("Pro Feature",
-                        style: GoogleFonts.plusJakartaSans(
-                            fontWeight: FontWeight.w900,
-                            fontSize: 18,
-                            color: const Color(0xFF0F172A))),
-                    const SizedBox(height: 8),
-                    Text(message,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.plusJakartaSans(
-                            fontSize: 12,
-                            color: const Color(0xFF64748B),
-                            fontWeight: FontWeight.w500)),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0F172A),
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14)),
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            elevation: 0),
-                        onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const SubscriptionScreen(
-                                    initialIsHotel: true))),
-                        child: Text("UNLOCK NOW",
-                            style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 1.0)),
-                      ),
-                    )
-                  ],
+            color: Colors.white.withOpacity(0.7),
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.lock_rounded, size: 28, color: Color(0xFFD97706)),
+                const SizedBox(height: 8),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF0F172A),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F172A),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    elevation: 0,
+                  ),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const SubscriptionScreen(initialIsHotel: true)),
+                  ),
+                  child: Text(
+                    "UNLOCK PRO",
+                    style: GoogleFonts.plusJakartaSans(fontSize: 10, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-
-  Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'confirmed':
-      case 'paid':
-        return const Color(0xFF10B981);
-      case 'pending':
-        return const Color(0xFFF59E0B);
-      case 'cancelled':
-      case 'rejected':
-        return const Color(0xFFEF4444);
-      default:
-        return const Color(0xFF2563EB);
-    }
-  }
 }
 
-// --- SUPER MODERN COLORED DATA CARD ---
-class _SuperCard extends StatelessWidget {
+// ================= STAT CARD =================
+class _StatCard extends StatelessWidget {
   final String title;
   final String value;
+  final String? subValue;
   final IconData icon;
-  final List<Color> gradient;
+  final Color iconColor;
+  final Color iconBg;
   final bool isLocked;
 
-  const _SuperCard({
+  const _StatCard({
     required this.title,
     required this.value,
+    this.subValue,
     required this.icon,
-    required this.gradient,
-    required this.isLocked,
+    required this.iconColor,
+    required this.iconBg,
+    this.isLocked = false,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-            colors: gradient,
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight),
-        borderRadius: BorderRadius.circular(28),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
         boxShadow: [
           BoxShadow(
-              color: gradient[0].withOpacity(0.3),
-              blurRadius: 15,
-              offset: const Offset(0, 8))
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          )
         ],
       ),
       child: Column(
@@ -656,40 +755,210 @@ class _SuperCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(14)),
-                child: Icon(icon, color: Colors.white, size: 24),
+                  color: iconBg,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(icon, color: iconColor, size: 20),
               ),
               if (isLocked)
-                const Icon(Icons.lock_rounded, color: Colors.white54, size: 16),
+                const Icon(Icons.lock_rounded, color: Color(0xFFCBD5E1), size: 14),
             ],
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              isLocked
-                  ? Text("####",
-                      style: GoogleFonts.plusJakartaSans(
-                          color: Colors.white54,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900))
-                  : Text(value,
-                      style: GoogleFonts.plusJakartaSans(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                          letterSpacing: -0.5)),
+              Text(
+                isLocked ? "••••" : value,
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w900,
+                  color: const Color(0xFF0F172A),
+                  letterSpacing: -0.5,
+                  height: 1.1,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text(title,
+              if (subValue != null) ...[
+                Text(
+                  subValue!,
                   style: GoogleFonts.plusJakartaSans(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white.withOpacity(0.8))),
+                    fontSize: 9,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF64748B),
+                  ),
+                ),
+                const SizedBox(height: 2),
+              ],
+              Text(
+                title.toUpperCase(),
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF94A3B8),
+                  letterSpacing: 0.5,
+                ),
+              ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ================= QUICK ACTION BUTTON =================
+class _QuickActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _QuickActionButton({required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: const Color(0xFF334155)),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: const Color(0xFF334155),
+              ),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ================= ACTIVITY PILL =================
+class _ActivityPill extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+
+  const _ActivityPill(this.label, this.icon, this.color);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.2)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
           )
         ],
+      ),
+    );
+  }
+}
+
+// ================= QUICK ACTION BUTTON =================
+class _ActionButton extends StatelessWidget {
+  final IconData icon;
+  final Color bgColor;
+  final Color iconColor;
+  final VoidCallback onTap;
+
+  const _ActionButton({
+    required this.icon,
+    required this.bgColor,
+    required this.iconColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(icon, size: 16, color: iconColor),
+      ),
+    );
+  }
+}
+
+// ================= WEB-STYLE STATUS BADGE =================
+class _StatusBadge extends StatelessWidget {
+  final String status;
+  const _StatusBadge({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    Color bg;
+    Color text;
+
+    switch (status.toLowerCase()) {
+      case 'confirmed':
+        bg = const Color(0xFFECFDF5);
+        text = const Color(0xFF059669);
+        break;
+      case 'checked-in':
+        bg = const Color(0xFFEFF6FF);
+        text = const Color(0xFF2563EB);
+        break;
+      case 'checked-out':
+        bg = const Color(0xFFF1F5F9);
+        text = const Color(0xFF475569);
+        break;
+      case 'cancelled':
+        bg = const Color(0xFFFEF2F2);
+        text = const Color(0xFFDC2626);
+        break;
+      default: // pending
+        bg = const Color(0xFFFFFBEB);
+        text = const Color(0xFFD97706);
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        status.toUpperCase(),
+        style: GoogleFonts.plusJakartaSans(
+          fontSize: 9,
+          fontWeight: FontWeight.w800,
+          color: text,
+          letterSpacing: 0.5,
+        ),
       ),
     );
   }

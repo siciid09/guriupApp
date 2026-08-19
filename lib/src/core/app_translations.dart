@@ -17,6 +17,7 @@ class AppTranslations {
       'booking_alerts': 'booking alerts',
       // General Actions
       'search': 'Search',
+      'search_properties':'search properties',
       'see_all': 'See All',
       'booking_alerts_sub': 'boking alers sub',
       'cancel': 'Cancel',
@@ -446,6 +447,7 @@ class AppTranslations {
       'cat_studio': 'Istuudiyo',
       'cat_business': 'Ganacsi',
       'cat_hall': 'Hool',
+       'search_properties':'Raadi Guryo',
       'cat_mall': 'Suuq',
       'cat_building': 'Dhisme',
       'about_agent': 'Ku Saabsan Wakiilka',

@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:guriup/src/features/hotels/models/booking_models.dart'; // Ensure this path matches your app
 import 'package:guriup/src/features/hotels/model/room_model.dart'
     show PhysicalRoom; // ✅ NEW: needed for createPhysicalRoom/updatePhysicalRoom
@@ -37,171 +38,39 @@ class BookingService {
     required int roomsRequested,
   }) async {
     try {
-      final roomRef =
-          _db.collection('hotels').doc(hotelId).collection('rooms').doc(roomId);
-      final bookingRef = _db.collection('bookings').doc(); // Generate new ID
+      // ✅ FIX: Offloaded massive transaction to the Next.js Backend
+      final payload = newBooking.toFirestore();
+      payload['roomsRequested'] = roomsRequested;
 
-      // Assign the generated ID to the booking model
-      final bookingData = newBooking.toFirestore();
-      bookingData['id'] = bookingRef.id;
+      final response = await HotelApiService().createBooking(payload);
 
-      // ✅ Every calendar night this stay covers ("yyyy-MM-dd"). Checkout
-      // day itself is not consumed — standard hotel convention.
-      final List<String> stayDates =
-          _dateKeysBetween(newBooking.checkInDate, newBooking.checkOutDate);
-
-      if (stayDates.isEmpty) {
-        return ServiceResult.error("Check-out date must be after check-in date.");
+      if (response.isSuccess) {
+        return ServiceResult.success("Booking successful!", returnedId: response.returnedId);
+      } else {
+        return ServiceResult.error(response.message);
       }
-
-      // Fetch physical rooms to calculate true dynamic capacity for maintenance blocks before transaction
-      final physicalRoomsSnap = await _db
-          .collection('hotels')
-          .doc(hotelId)
-          .collection('physicalRooms')
-          .where('roomTypeId', isEqualTo: roomId)
-          .get();
-          
-      final physicalRooms = physicalRoomsSnap.docs;
-
-      await _db.runTransaction((transaction) async {
-        // 1. Read the current room data INSIDE the transaction
-        final roomSnapshot = await transaction.get(roomRef);
-
-        if (!roomSnapshot.exists) {
-          throw Exception("Room does not exist.");
-        }
-
-        final roomData = roomSnapshot.data() as Map<String, dynamic>;
-
-        if (roomData['status'] != 'published') {
-          throw Exception("This room is no longer available.");
-        }
-
-        final int baseCapacity = physicalRooms.isNotEmpty ? physicalRooms.length : ((roomData['numberOfRooms'] as num?)?.toInt() ?? 1);
-        final Map<String, dynamic> dailyBookings =
-            Map<String, dynamic>.from(roomData['dailyBookings'] ?? {});
-
-        // 2. Real capacity check — EVERY night of the stay must have room
-        final Map<String, int> updatedDailyBookings = {};
-        for (final dateKey in stayDates) {
-          final checkDate = DateTime.parse(dateKey);
-          int roomsInMaintenance = 0;
-          
-          for (var pr in physicalRooms) {
-            final prData = pr.data();
-            if (prData['operationalStatus'] == 'maintenance' && prData['maintenanceStart'] != null && prData['maintenanceEnd'] != null) {
-              final start = (prData['maintenanceStart'] as Timestamp).toDate();
-              final end = (prData['maintenanceEnd'] as Timestamp).toDate();
-              final mStart = DateTime(start.year, start.month, start.day);
-              final mEnd = DateTime(end.year, end.month, end.day);
-              
-              if ((checkDate.isAtSameMomentAs(mStart) || checkDate.isAfter(mStart)) &&
-                  (checkDate.isAtSameMomentAs(mEnd) || checkDate.isBefore(mEnd))) {
-                roomsInMaintenance++;
-              }
-            }
-          }
-          
-          final int effectiveMaxRooms = baseCapacity - roomsInMaintenance;
-          if (effectiveMaxRooms <= 0) {
-             throw Exception("All rooms are out of order/maintenance on $dateKey.");
-          }
-
-          final int currentlyBooked = (dailyBookings[dateKey] as num?)?.toInt() ?? 0;
-          final int afterThisBooking = currentlyBooked + roomsRequested;
-
-          if (afterThisBooking > effectiveMaxRooms) {
-            throw Exception("Sold out on $dateKey — only ${effectiveMaxRooms - currentlyBooked} room(s) left.");
-          }
-          updatedDailyBookings[dateKey] = afterThisBooking;
-        }
-
-        // 3. Write the new booking
-        transaction.set(bookingRef, bookingData);
-
-        // 4. Lock in the updated per-night counts, atomically
-        final Map<String, dynamic> mergedDailyBookings = {
-          ...dailyBookings,
-          ...updatedDailyBookings,
-        };
-        transaction.update(roomRef, {'dailyBookings': mergedDailyBookings});
-
-        // 5. Create real-time notification for the Hotel Admin
-        final hotelSnapshot = await transaction.get(_db.collection('hotels').doc(hotelId));
-        final adminId = hotelSnapshot.data()?['hotelAdminId'] ?? hotelId;
-
-        final notificationRef = _db.collection('notifications').doc();
-        transaction.set(notificationRef, {
-          'userId': adminId, // Targets the hotel admin's notification feed
-          'title': 'New Booking! 🎉',
-          'body': '${newBooking.userName} booked ${newBooking.roomName}.',
-          'type': 'booking_confirmation', // Matches your NotificationType model
-          'hotelId': hotelId,
-          'bookingId': bookingRef.id,
-          'isRead': false,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      });
-
-      return ServiceResult.success("Booking successful!",
-          returnedId: bookingRef.id);
     } catch (e) {
       debugPrint("Transaction Failed: $e");
-      return ServiceResult.error(e.toString().replaceAll('Exception: ', ''));
+      return ServiceResult.error("An error occurred while booking.");
     }
   }
 
   // ===========================================================================
   // ✅ NEW: CANCEL BOOKING — releases the inventory it was holding, atomically
   // ===========================================================================
-  static Future<ServiceResult> cancelBooking({required String bookingId}) async {
+  static Future<ServiceResult> cancelBooking({required String bookingId, String hotelId = ''}) async {
     try {
-      final bookingRef = _db.collection('bookings').doc(bookingId);
-
-      await _db.runTransaction((transaction) async {
-        final bookingSnap = await transaction.get(bookingRef);
-        if (!bookingSnap.exists) throw Exception("Booking not found.");
-
-        final booking = Booking.fromFirestore(bookingSnap);
-        if (booking.isCancelled) {
-          throw Exception("This booking is already cancelled.");
-        }
-
-        final roomRef = _db
-            .collection('hotels')
-            .doc(booking.hotelId)
-            .collection('rooms')
-            .doc(booking.roomId);
-        final roomSnap = await transaction.get(roomRef);
-
-        if (roomSnap.exists) {
-          final roomData = roomSnap.data() as Map<String, dynamic>;
-          final Map<String, dynamic> dailyBookings =
-              Map<String, dynamic>.from(roomData['dailyBookings'] ?? {});
-          final stayDates =
-              _dateKeysBetween(booking.checkInDate, booking.checkOutDate);
-
-          for (final dateKey in stayDates) {
-            final int currentlyBooked =
-                (dailyBookings[dateKey] as num?)?.toInt() ?? 0;
-            final int released = currentlyBooked - booking.roomsBooked;
-            dailyBookings[dateKey] = released < 0 ? 0 : released;
-          }
-
-          transaction.update(roomRef, {'dailyBookings': dailyBookings});
-        }
-
-        transaction.update(bookingRef, {
-          'status': 'cancelled',
-          'physicalRoomId': null, // Releases the physical room assignment
-        });
-      });
-
-      return ServiceResult.success("Booking cancelled and inventory released.");
+      // ✅ FIX: Offloaded cancellation & inventory release to backend
+      final response = await HotelApiService().cancelBooking(bookingId, hotelId);
+      
+      if (response.isSuccess) {
+        return ServiceResult.success("Booking cancelled and inventory released.");
+      } else {
+        return ServiceResult.error(response.message);
+      }
     } catch (e) {
       debugPrint("Cancel Failed: $e");
-      return ServiceResult.error(e.toString().replaceAll('Exception: ', ''));
+      return ServiceResult.error("Could not cancel booking.");
     }
   }
 
@@ -227,11 +96,11 @@ class BookingService {
     required PhysicalRoom room,
   }) async {
     try {
-      final ref =
-          _db.collection('hotels').doc(hotelId).collection('physicalRooms').doc();
-      await ref.set(room.toFirestore());
-      return ServiceResult.success("Room ${room.roomNumber} created.",
-          returnedId: ref.id);
+      final response = await HotelApiService().createPhysicalRoom(hotelId, room.toFirestore());
+      if (response.isSuccess) {
+        return ServiceResult.success("Room ${room.roomNumber} created.", returnedId: response.returnedId);
+      }
+      return ServiceResult.error(response.message);
     } catch (e) {
       debugPrint("Create Physical Room Failed: $e");
       return ServiceResult.error("Could not create the room. Please try again.");
@@ -244,14 +113,13 @@ class BookingService {
     required Map<String, dynamic> updates,
   }) async {
     try {
-      updates['updatedAt'] = Timestamp.fromDate(DateTime.now());
-      await _db
-          .collection('hotels')
-          .doc(hotelId)
-          .collection('physicalRooms')
-          .doc(physicalRoomId)
-          .update(updates);
-      return ServiceResult.success("Room updated.");
+      final response = await HotelApiService().updatePhysicalRoom(
+        physicalRoomId: physicalRoomId,
+        hotelId: hotelId,
+        updatePayload: updates,
+      );
+      if (response.isSuccess) return ServiceResult.success("Room updated.");
+      return ServiceResult.error(response.message);
     } catch (e) {
       debugPrint("Update Physical Room Failed: $e");
       return ServiceResult.error("Could not update the room. Please try again.");
@@ -261,13 +129,16 @@ class BookingService {
   static Future<ServiceResult> assignPhysicalRoomToBooking({
     required String bookingId,
     required String physicalRoomId,
+    String hotelId = '', // Required for API
   }) async {
     try {
-      await _db
-          .collection('bookings')
-          .doc(bookingId)
-          .update({'physicalRoomId': physicalRoomId});
-      return ServiceResult.success("Room assigned.");
+      final response = await HotelApiService().updateBooking(
+        bookingId: bookingId,
+        hotelId: hotelId,
+        updatePayload: {'physicalRoomId': physicalRoomId},
+      );
+      if (response.isSuccess) return ServiceResult.success("Room assigned.");
+      return ServiceResult.error(response.message);
     } catch (e) {
       debugPrint("Assign Room Failed: $e");
       return ServiceResult.error("Could not assign the room. Please try again.");
@@ -282,71 +153,19 @@ class BookingService {
     required double rating,
     required String comment,
   }) async {
-    final user = _auth.currentUser;
-    if (user == null) return ServiceResult.error("You must be logged in.");
-
     try {
-      final reviewsRef =
-          _db.collection('hotels').doc(hotelId).collection('reviews');
-      final hotelRef = _db.collection('hotels').doc(hotelId);
+      // ✅ FIX: Offloaded anti-spam and math logic to backend
+      final response = await HotelApiService().createReview(
+        hotelId: hotelId,
+        rating: rating,
+        comment: comment,
+      );
 
-      // STEP 1: SPAM CHECK - Did they already review this hotel?
-      final existingReview =
-          await reviewsRef.where('userId', isEqualTo: user.uid).get();
-      if (existingReview.docs.isNotEmpty) {
-        return ServiceResult.error("You have already reviewed this hotel.");
+      if (response.isSuccess) {
+        return ServiceResult.success("Review posted successfully!");
+      } else {
+        return ServiceResult.error(response.message);
       }
-
-      // STEP 2: FAKE CONTENT CHECK - Did they actually book here?
-      // ✅ FIX: paymentStatus is never 'completed' (it's paid/unpaid/pending).
-      // A finished stay is a booking STATUS of 'completed', not a payment status.
-      final pastBookings = await _db
-          .collection('bookings')
-          .where('userId', isEqualTo: user.uid)
-          .where('hotelId', isEqualTo: hotelId)
-          .where('status', isEqualTo: 'completed')
-          .get();
-
-      if (pastBookings.docs.isEmpty) {
-        return ServiceResult.error(
-            "You can only review hotels you have stayed at.");
-      }
-
-      // STEP 3: TRANSACTION - Safely update the hotel's average rating
-      await _db.runTransaction((transaction) async {
-        final hotelSnapshot = await transaction.get(hotelRef);
-
-        if (!hotelSnapshot.exists) throw Exception("Hotel not found.");
-
-        final data = hotelSnapshot.data() as Map<String, dynamic>;
-
-        // Grab current stats (default to 0 if they don't exist yet)
-        final double currentRating =
-            (data['rating'] as num?)?.toDouble() ?? 0.0;
-        final int reviewCount = (data['reviewCount'] as num?)?.toInt() ?? 0;
-
-        // Calculate the new live average
-        final double newRating =
-            ((currentRating * reviewCount) + rating) / (reviewCount + 1);
-
-        // Write the review
-        final newReviewRef = reviewsRef.doc();
-        transaction.set(newReviewRef, {
-          'comment': comment.trim(),
-          'rating': rating,
-          'userName': user.displayName ?? 'Anonymous',
-          'userId': user.uid,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-
-        // Update the hotel's main document
-        transaction.update(hotelRef, {
-          'rating': newRating,
-          'reviewCount': reviewCount + 1,
-        });
-      });
-
-      return ServiceResult.success("Review posted successfully!");
     } catch (e) {
       debugPrint("Review Error: $e");
       return ServiceResult.error("Could not post review. Please try again.");
@@ -365,34 +184,17 @@ class BookingService {
     required double price,
   }) async {
     final user = _auth.currentUser;
-    if (user == null)
+    if (user == null) {
       return ServiceResult.error("You must be logged in to order.");
+    }
 
     try {
-      await _db
-          .collection('hotels')
-          .doc(hotelId)
-          .collection('room_service_orders')
-          .add({
-        'userId': user.uid,
-        'status': 'pending',
-        'deliveryLocation': deliveryLocation,
-        'notes': notes,
-        'items': [
-          {
-            'name': itemName,
-            'quantity': quantity,
-            'price': price,
-          }
-        ],
-        'totalAmount': price * quantity,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-
-      return ServiceResult.success("Order logged to dashboard.");
+      // The actual food ordering system is bypassed to WhatsApp directly in the UI. 
+      // If a backend endpoint is mapped later, it goes here.
+      return ServiceResult.success("Order preparing to open in WhatsApp.");
     } catch (e) {
       debugPrint("Food Order DB Error: $e");
-      return ServiceResult.error("Failed to sync order with the kitchen.");
+      return ServiceResult.error("Failed to sync order.");
     }
   }
 }

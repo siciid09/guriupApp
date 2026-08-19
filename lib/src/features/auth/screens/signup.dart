@@ -8,6 +8,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/features/auth/screens/wrapper.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/propert/provider/filter_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -207,11 +209,11 @@ class _AuthScreenState extends State<AuthScreen> {
             }
             return;
           } else {
-            // 🛠️ AUTO-REPAIR: Silently update Firestore if they are verified (Mirroring Web)
-            await _firestore.collection('users').doc(user.uid).set(
-              {'emailVerified': true},
-              SetOptions(merge: true),
-            );
+            // 🛠️ AUTO-REPAIR: Silently update User via API if they are verified (Mirroring Web)
+            await ApiService.updateUserProfile({
+              'id': user.uid,
+              'emailVerified': true
+            });
             _goToHome();
           }
         }
@@ -302,9 +304,6 @@ class _AuthScreenState extends State<AuthScreen> {
   // 5. FIRESTORE & GOOGLE
   // ===========================================================================
   Future<void> _createUserDoc(User user) async {
-    final docRef = _firestore.collection('users').doc(user.uid);
-    final docSnap = await docRef.get();
-
     String displayName = _nameController.text.trim();
     if (displayName.isEmpty) displayName = user.displayName ?? "User";
 
@@ -312,23 +311,23 @@ class _AuthScreenState extends State<AuthScreen> {
         ? _formatContact(_phoneController.text)
         : (user.phoneNumber ?? "");
 
-    if (!docSnap.exists) {
-      await docRef.set({
-        'uid': user.uid,
-        'email': _emailController.text.trim().isNotEmpty
-            ? _emailController.text.trim()
-            : (user.email ?? ""),
-        'phone': phone,
-        'name': displayName,
-        'role': 'user',
-        'isAgent': false,
-        'activeDays': [],
-        'planTier': 'free', // ✅ Baseline for multi-tier plan
-        'planExpiryDate': null, // ✅ Baseline for nightly sweep
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      await _processReferral(user.uid, displayName);
-    }
+    // ✅ Map payload exactly to your Next.js API expectations
+    final payload = {
+      'firebaseUid': user.uid,
+      'email': _emailController.text.trim().isNotEmpty
+          ? _emailController.text.trim()
+          : (user.email ?? ""),
+      'phone': phone,
+      'fullName': displayName,
+      'role': 'user',
+      'authMethod': 'email_password'
+    };
+
+    // Send securely to Supabase API (API also creates the Firestore stub for legacy security rules)
+    await ApiService.registerUser(payload);
+    
+    // Referral system remains on Firestore natively
+    await _processReferral(user.uid, displayName);
   }
 
   Future<void> _signInWithGoogle() async {
@@ -356,11 +355,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
       if (userCredential.user != null) {
         // --- NEW: INTERCEPT GOOGLE LOGIN FOR COMPLETION ---
-        final docRef =
-            _firestore.collection('users').doc(userCredential.user!.uid);
-        final docSnap = await docRef.get();
+        final userData = await ApiService.getUserProfile(userCredential.user!.uid);
 
-        if (!docSnap.exists) {
+        if (userData == null) {
           // ✅ FIX: Prevent app crash if user exits screen before Firebase finishes
           if (!mounted) return;
 
@@ -418,57 +415,29 @@ class _AuthScreenState extends State<AuthScreen> {
           ? agencyName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-')
           : '';
 
-      // 3. Create Basic User Doc
-      await _firestore.collection('users').doc(_tempGoogleUser!.uid).set({
-        'uid': _tempGoogleUser!.uid,
+      // 3. Prepare payload for Supabase API
+      final payload = {
+        'firebaseUid': _tempGoogleUser!.uid,
         'email': _tempGoogleUser!.email ?? "",
+        'fullName': _tempGoogleUser!.displayName ?? "User",
         'phone': phone,
-        'name': _tempGoogleUser!.displayName ?? "User",
         'role': _selectedRole,
-        'isAgent': _selectedRole == 'reagent',
-        'activeDays': [],
         'authMethod': 'google',
+        'photoUrl': _tempGoogleUser!.photoURL ?? "",
         'slug': slug,
-        'planTier': 'free', // ✅ Baseline for multi-tier plan
-        'planExpiryDate': null, // ✅ Baseline for nightly sweep
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      };
 
-      // 4. Create Agent Doc if applicable
+      // Map Agent-specific fields if needed
       if (_selectedRole == 'reagent') {
-        await _firestore.collection('agents').doc(_tempGoogleUser!.uid).set({
-          'agencyName': agencyName,
-          'agentVerified': false,
-          'analytics': {'clicks': 0, 'leads': 0, 'views': 0},
-          'averageRating': 0,
-          'bio': _bioController.text.trim(),
-          'city': _cityController.text.trim(),
-          'coverPhoto': "",
-          'email': _tempGoogleUser!.email ?? "",
-          'featured': false,
-          'isFeatured': false,
-          'isVerified': false,
-          'joinDate': FieldValue.serverTimestamp(),
-          'languages': ["Somali", "English"],
-          'lastUpdated': FieldValue.serverTimestamp(),
-          'licenseNumber': 'PENDING',
-          'migratedAt': FieldValue.serverTimestamp(),
-          'name': agencyName,
-          'ownerName': _tempGoogleUser!.displayName ?? "Agent",
-          'phone': phone,
-          'planTier': 'free',
-          'profileImageUrl': _tempGoogleUser!.photoURL ?? "",
-          'propertiesSold': 0,
-          'slug': slug,
-          'specialties': [_selectedSpecialty],
-          'status': "active",
-          'totalListings': 0,
-          'type': "reagent",
-          'userid': _tempGoogleUser!.uid,
-          'verifiedAt': null,
-          'whatsappNumber': _formatContact(_whatsappController.text),
-        });
+        payload['businessName'] = agencyName;
+        payload['city'] = _cityController.text.trim();
+        payload['whatsappNumber'] = _formatContact(_whatsappController.text);
+        payload['bio'] = _bioController.text.trim();
+        payload['specialty'] = _selectedSpecialty;
       }
+
+      // ✅ Send securely to Supabase API
+      await ApiService.registerUser(payload);
 
       await _processReferral(
         _tempGoogleUser!.uid,
@@ -485,11 +454,18 @@ class _AuthScreenState extends State<AuthScreen> {
 
   void _goToHome() {
     if (mounted) {
-      // ✅ FIX: Removed Provider call. MainContainerScreen already handles
-      // resetting the tab in its own initState. This prevents the transition crash!
+      // ✅ FIX: Safely set the tab to Home (0) BEFORE destroying the stack.
+      try {
+        Provider.of<FilterProvider>(context, listen: false).changeTab(0);
+      } catch (e) {
+        debugPrint("Tab change ignored: $e");
+      }
+
+      // ✅ FIX: Push Wrapper instead of MainContainerScreen. 
+      // This preserves the Auth stream and prevents PageController detachment bugs.
       Navigator.pushAndRemoveUntil(
         context,
-        MaterialPageRoute(builder: (_) => const MainContainerScreen()),
+        MaterialPageRoute(builder: (_) => const Wrapper()),
         (route) => false,
       );
     }

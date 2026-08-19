@@ -3,15 +3,16 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fl_chart/fl_chart.dart';
+import 'package:guriup/src/features/admin/screens/newdash/add_edit_room.dart';
+import 'package:guriup/src/features/admin/screens/newdash/edithotel1.dart';
 import 'package:intl/intl.dart';
 
 // TODO: Make sure these import paths are correct for your project
 // IMPORTANT: Your 'AddHotelPage' must now add a 'createdAt' timestamp for sorting to work.
 // e.g., 'createdAt': FieldValue.serverTimestamp()
-import 'package:guriup/src/features/admin/screens/newdash/addroom.dart';
 import 'package:guriup/src/features/admin/screens/newdash/editroom.dart';
 import 'package:guriup/src/features/admin/screens/newdash/addhotel1.dart';
-import 'package:guriup/src/features/admin/screens/newdash/edithotel.dart';
+
 
 // --- Data Models (for clarity and type safety) ---
 
@@ -126,7 +127,7 @@ class HotelsPage extends StatelessWidget {
                 onTap: () {
                   Navigator.of(ctx).pop();
                   Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const AddRoomPage()));
+                      MaterialPageRoute(builder: (_) => const AddEditRoomPage()));
                 },
               ),
             ],
@@ -194,6 +195,10 @@ class HotelsPage extends StatelessWidget {
 
 class _HotelsListTab extends StatefulWidget {
   const _HotelsListTab();
+
+  Map<String, dynamic>? get hotelData => null;
+
+  String? get hotelId => null;
 
   @override
   State<_HotelsListTab> createState() => _HotelsListTabState();
@@ -397,9 +402,15 @@ class _HotelsListTabState extends State<_HotelsListTab> {
                   return _HotelAdminCard(
                     hotel: hotel,
                     onEdit: () {
-                      Navigator.of(context).push(MaterialPageRoute(
-                          builder: (_) => EditHotelPage(
-                              hotelId: hotel.id, initialData: hotel.rawData)));
+                      Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AddEditHotelScreen(
+                                hotelId: widget.hotelId,
+                                hotelData: widget.hotelData,
+                              ),
+                            ),
+                          );
                     },
                     onDelete: () => _deleteHotel(context, hotel.id, hotel.name),
                   );

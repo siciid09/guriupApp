@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:intl/intl.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:guriup/src/core/language_provider.dart'; // ✅ ADDED TRANSLATION PROVIDER
@@ -52,98 +53,54 @@ class _AgentAnalyticsScreenState extends State<AgentAnalyticsScreen> {
     try {
       final uid = currentUser!.uid;
 
-      // 1. Fetch Plan Status
-      var userDoc =
-          await FirebaseFirestore.instance.collection('agents').doc(uid).get();
-      if (!userDoc.exists) {
-        userDoc =
-            await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      // 1. Fetch from Supabase API (Agent + Analytics + Properties + Tours + Reviews)
+      final agentData = await ApiService.getAgent(uid);
+      Map<String, dynamic>? userData;
+      if (agentData != null && agentData['agent'] != null) {
+        userData = agentData['agent'];
+      } else {
+        userData = await ApiService.getUserProfile(uid);
       }
-      final String plan =
-          (userDoc.data()?['planTier'] ?? 'free').toString().toLowerCase();
+      final String plan = (userData?['planTier'] ?? 'free').toString().toLowerCase();
 
-      // 2. Fetch All Properties
-      final propSnap = await FirebaseFirestore.instance
-          .collection('property')
-          .where('agentId', isEqualTo: uid)
-          .get();
+      final apiData = await ApiService.getAgentAnalytics(uid);
+      final properties = await ApiService.getProperties(agentId: uid, limit: 200);
+      final tourRequests = await ApiService.getTourRequests(uid);
 
       if (!mounted) return;
 
-      final sixMonthsAgo = Timestamp.fromDate(
-          DateTime.now().subtract(const Duration(days: 180)));
-
-      // 3. REAL-TIME ANALYTICS PULL (Aligns perfectly with Web)
-      final analyticsSnap = await FirebaseFirestore.instance
-          .collection('analytics_views')
-          .where('agentId', isEqualTo: uid)
-          .where('timestamp', isGreaterThanOrEqualTo: sixMonthsAgo)
-          .get();
-
-      if (!mounted) return;
-
-      int realViews = 0;
-      int realLeads = 0;
-      Map<String, int> propertyViewCounts = {};
-      Map<int, int> viewsByMonth = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0};
-
-      // Process Analytics Events
-      for (var doc in analyticsSnap.docs) {
-        final data = doc.data();
-        final type = data['type'] as String?;
-        final timestamp = data['timestamp'] as Timestamp?;
-        final listingId = data['listingId'] as String?;
-
-        if (type == 'view_property') {
-          realViews++;
-
-          // Map views to specific properties for the Top Assets list
-          if (listingId != null) {
-            propertyViewCounts[listingId] =
-                (propertyViewCounts[listingId] ?? 0) + 1;
-          }
-
-          // Chart Data Logic: Map actual view events to the correct month index
-          if (timestamp != null) {
-            DateTime date = timestamp.toDate();
-            DateTime now = DateTime.now();
-            int monthDiff =
-                (now.year - date.year) * 12 + now.month - date.month;
-            if (monthDiff >= 0 && monthDiff <= 5) {
-              int index =
-                  5 - monthDiff; // 5 is current month, 0 is 5 months ago
-              viewsByMonth[index] = (viewsByMonth[index] ?? 0) + 1;
-            }
-          }
-        } else if (type != null && type.startsWith('click_')) {
-          // Captures click_whatsapp, click_call, click_chat for active leads
-          realLeads++;
-        }
-      }
-
-      // 4. Fetch Real Tour Requests
-      final reqCountSnap = await FirebaseFirestore.instance
-          .collection('tour_requests')
-          .where('agentId', isEqualTo: uid)
-          .count()
-          .get();
-
-      // 5. Fetch Real Reviews for Average Rating
-      final reviewsSnap = await FirebaseFirestore.instance
-          .collection('reviews')
-          .where('agentId', isEqualTo: uid)
-          .limit(50)
-          .get();
-
-      if (!mounted) return;
-
+      // Extract Analytics
+      int realViews = apiData?['totalViews'] ?? 0;
+      int realLeads = apiData?['totalLeads'] ?? 0;
+      int tourCount = tourRequests.length;
+      
+      // Calculate rating from API reviews payload
       double calculatedRating = 0.0;
-      if (reviewsSnap.docs.isNotEmpty) {
+      int reviewCount = 0;
+      final reviewsList = apiData?['reviews'] as List? ?? [];
+      if (reviewsList.isNotEmpty) {
         double sum = 0;
-        for (var doc in reviewsSnap.docs) {
-          sum += (doc.data()['rating'] as num?)?.toDouble() ?? 0.0;
+        for (var r in reviewsList) {
+          sum += (r['rating'] as num?)?.toDouble() ?? 0.0;
         }
-        calculatedRating = sum / reviewsSnap.docs.length;
+        calculatedRating = sum / reviewsList.length;
+        reviewCount = reviewsList.length;
+      }
+      
+      // Chart Data
+      Map<int, int> viewsByMonth = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0};
+      if (apiData != null && apiData['viewsTimeline'] != null) {
+        List timeline = apiData['viewsTimeline'];
+        for (int i = 0; i < timeline.length; i++) {
+          viewsByMonth[i] = (timeline[i]['views'] as num).toInt();
+        }
+      }
+      
+      Map<String, int> propertyViewCounts = {};
+      if (apiData != null && apiData['topProperties'] != null) {
+        for (var tp in apiData['topProperties']) {
+           propertyViewCounts[(tp['id'] ?? tp['_id']).toString()] = (tp['views'] as num?)?.toInt() ?? 0;
+        }
       }
 
       // 6. Calculate Real Average Reply Time
@@ -208,33 +165,27 @@ class _AgentAnalyticsScreenState extends State<AgentAnalyticsScreen> {
       Map<String, int> cities = {};
       List<Map<String, dynamic>> allProps = [];
 
-      for (var doc in propSnap.docs) {
-        var data = doc.data();
-
-        // Inject LIVE views from our analytics map instead of static DB field
-        int listingViews = propertyViewCounts[doc.id] ?? 0;
+      for (var prop in properties) {
+        // Inject LIVE views from our analytics map
+        int listingViews = propertyViewCounts[prop.id] ?? 0;
 
         // Status Normalization
-        String s = (data['status'] ?? 'active').toString().toLowerCase();
+        String s = prop.status.toLowerCase();
         if (s == 'available' || s == 'published') s = 'active';
         if (s == 'rented_out') s = 'rented';
         if (statuses.containsKey(s)) statuses[s] = statuses[s]! + 1;
 
         // Categorization
-        String type = data['propertyType'] ?? 'Other';
+        String type = prop.type.isNotEmpty ? prop.type : 'Other';
         types[type] = (types[type] ?? 0) + 1;
-        String city = data['location']?['city'] ?? "Other";
+        String city = prop.city.isNotEmpty ? prop.city : "Other";
         cities[city] = (cities[city] ?? 0) + 1;
 
         allProps.add({
-          'id': doc.id,
-          'name': data['title'] ?? 'Listing',
+          'id': prop.id,
+          'name': prop.title,
           'views': listingViews,
-          // ✅ FIX: Safe unwrapping to prevent StateError crash
-          'image':
-              (data['images'] is List && (data['images'] as List).isNotEmpty)
-                  ? (data['images'] as List).first
-                  : null,
+          'image': prop.images.isNotEmpty ? prop.images.first : null,
         });
       }
 
@@ -248,15 +199,15 @@ class _AgentAnalyticsScreenState extends State<AgentAnalyticsScreen> {
       if (mounted) {
         setState(() {
           _userPlan = plan;
-          _totalViews = realViews; // Bound to analytics tracking
-          _totalLeads = realLeads; // Bound to click events tracking
-          _totalTours = reqCountSnap.count ?? 0;
+          _totalViews = realViews; 
+          _totalLeads = realLeads; 
+          _totalTours = tourCount;
           _statusCounts = statuses;
           _typeDistribution = types;
           _citySummary = cities;
           _dynamicChartSpots = spots;
           _topAssets = allProps.take(4).toList();
-          _averageRating = reviewsSnap.docs.isEmpty
+          _averageRating = reviewCount == 0
               ? "No Reviews"
               : "${calculatedRating.toStringAsFixed(1)} ★";
           _avgReplyTime = calculatedReplyTime;

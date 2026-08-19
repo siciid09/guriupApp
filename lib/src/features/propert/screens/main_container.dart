@@ -1,11 +1,14 @@
 // lib/src/features/propert/screens/main_container.dart
 
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/admin/screens/newdash/add_edit_restaurant.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/hotels/discover_reels_screen.dart';
 //import 'package:guriup/src/features/hotels/discover_reels_screen.dart.dart';
 import 'package:provider/provider.dart';
@@ -54,9 +57,8 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Provider.of<FilterProvider>(context, listen: false).changeTab(0);
-    });
+    // ✅ FIX: Removed the forced changeTab(0) post-frame callback.
+    // This stops the PageController crash on remount and fixes the frozen tabs!
 
     // Call our one-time smart clipboard checker!
     _captureReferralCodeEarly();
@@ -94,13 +96,38 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       try {
-        final doc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .get();
-        if (doc.exists && mounted) {
+        // ✅ API Fetch
+        Map<String, dynamic>? userData = await ApiService.getUserProfile(user.uid);
+        
+        // --- SMART FALLBACK START ---
+        if (userData == null || userData['role'] == null || userData['role'] == 'user') {
+          try {
+            final agentRes = await http.get(Uri.parse('https://www.guriup.com/api/agents?id=${user.uid}'));
+            if (agentRes.statusCode == 200) {
+              final agentData = json.decode(agentRes.body);
+              if (agentData != null && (agentData['id'] != null || agentData['userid'] != null)) {
+                userData ??= {};
+                userData['role'] = 'reagent';
+              } else {
+                final hotelRes = await http.get(Uri.parse('https://www.guriup.com/api/hotels?adminId=${user.uid}'));
+                if (hotelRes.statusCode == 200) {
+                  final hotelData = json.decode(hotelRes.body);
+                  if (hotelData['hotels'] != null && hotelData['hotels'].isNotEmpty) {
+                    userData ??= {};
+                    userData['role'] = 'hoadmin';
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            debugPrint("Smart Fallback Error: $e");
+          }
+        }
+        // --- SMART FALLBACK END ---
+
+        if (userData != null && mounted) {
           setState(() {
-            _cachedUserRole = doc.data()?['role'] ?? 'user';
+            _cachedUserRole = userData?['role'] ?? 'user';
             _hasFetchedRole = true;
           });
         }
@@ -127,14 +154,14 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
         lastPrompt = DateTime.tryParse(lastPromptString);
       }
 
-      // ✅ Fetch version info from 'versions' collection directly!
-      final snapshot = await FirebaseFirestore.instance
-          .collection('versions')
-          .limit(1)
-          .get();
-      if (snapshot.docs.isEmpty) return;
+      // ✅ Fetch version info from Supabase via Next.js API!
+      final response = await http.get(Uri.parse('https://www.guriup.com/api/versions'));
+      if (response.statusCode != 200) return;
 
-      final data = snapshot.docs.first.data();
+      final List<dynamic> versionDocs = json.decode(response.body);
+      if (versionDocs.isEmpty) return;
+
+      final data = versionDocs.first;
       final int vcode = data['vcode'] ?? 1;
       final int minVcode = data['min_vcode'] ?? 1;
       final bool force = data['force'] ?? false;
@@ -326,15 +353,46 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
     setState(() => _isFabLoading = true);
 
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .get()
-          .timeout(const Duration(seconds: 5));
+      // ✅ API Fetch
+      Map<String, dynamic>? userData = await ApiService.getUserProfile(user.uid);
+      
+      // --- SMART FALLBACK START ---
+      if (userData == null || userData['role'] == null || userData['role'] == 'user') {
+        userData ??= {};
+        
+        // 1. Check Hotels FIRST (Independent of Agents API)
+        try {
+          final hotelRes = await http.get(Uri.parse('https://www.guriup.com/api/hotels?adminId=${user.uid}'));
+          if (hotelRes.statusCode == 200) {
+            final hotelData = json.decode(hotelRes.body);
+            if (hotelData['hotels'] != null && hotelData['hotels'].isNotEmpty) {
+              userData['role'] = 'hoadmin';
+            }
+          }
+        } catch (e) {
+          debugPrint("Hotel Fallback Error: $e");
+        }
+
+        // 2. Check Agents SECOND (Only if they aren't already a Hotel Admin)
+        if (userData['role'] == null || userData['role'] == 'user') {
+          try {
+            final agentRes = await http.get(Uri.parse('https://guriup.com/api/agents?id=${user.uid}'));
+            if (agentRes.statusCode == 200) {
+              final agentData = json.decode(agentRes.body);
+              if (agentData != null && (agentData['id'] != null || agentData['userid'] != null)) {
+                userData['role'] = 'reagent';
+              }
+            }
+          } catch (e) {
+            debugPrint("Agent Fallback Error: $e");
+          }
+        }
+      }
+      // --- SMART FALLBACK END ---
 
       if (!mounted) return;
 
-      final role = doc.data()?['role'] ?? 'user';
+      final role = userData?['role'] ?? 'user';
       _cachedUserRole = role; // Cache it for next time
       _hasFetchedRole = true;
 
@@ -527,10 +585,11 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
                 color: Colors.orange,
                 title: context.tr('hotel_owner'),
                 desc: context.tr('hotel_owner_desc'),
-                onTap: () {
+                onTap: () async {
                   Navigator.pop(ctx);
-                  Navigator.push(context,
+                  await Navigator.push(context,
                       MaterialPageRoute(builder: (_) => const AddHotelPage()));
+                  _preFetchUserRole(); // Auto-refreshes the + button state
                 }),
 
             const SizedBox(height: 16),
@@ -541,9 +600,10 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
                 color: Colors.blue,
                 title: context.tr('property_agent'),
                 desc: context.tr('property_agent_desc'),
-                onTap: () {
+                onTap: () async {
                   Navigator.pop(ctx);
-                  _showAgentRegistrationForm();
+                  await _showAgentRegistrationForm();
+                  _preFetchUserRole(); // Auto-refreshes the + button state
                 }),
             const SizedBox(height: 30),
           ],
@@ -689,8 +749,8 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
     );
   }
 
-  void _showAgentRegistrationForm() {
-    showModalBottomSheet(
+  Future<void> _showAgentRegistrationForm() async {
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -899,56 +959,25 @@ class _AgentRegistrationFormState extends State<_AgentRegistrationForm> {
       final String agencyName = _name.text.trim();
       final String finalSlug = _slug.text.trim().toLowerCase();
 
-      // ✅ FIX: Fetch existing user data to prevent overwriting active subscriptions
-      final userDoc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .get();
-      final existingPlan = userDoc.data()?['planTier'] ?? 'free';
-      final existingExpiry = userDoc.data()?['planExpiryDate'];
-      final existingVerified = userDoc.data()?['isVerified'] ?? false;
-
-      // Update User Role to match web expectations
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .update({'role': 'reagent', 'isAgent': true, 'slug': finalSlug});
-
-      // Create Agency Profile in 'agents' collection matching web data structure perfectly
-      await FirebaseFirestore.instance.collection('agents').doc(user.uid).set({
-        'agencyName': agencyName,
-        'agentVerified': false,
-        'analytics': {'clicks': 0, 'leads': 0, 'views': 0},
-        'averageRating': 0,
-        'bio': _desc.text.trim(),
-        'coverPhoto': "",
+      // Prepare payload for API Upgrade
+      final payload = {
+        'firebaseUid': user.uid,
         'email': user.email ?? "",
-        'featured': false,
-        'isFeatured': false,
-        'isVerified': false,
-        'joinDate': FieldValue.serverTimestamp(),
-        'languages': ["Somali", "English"],
-        'lastUpdated': FieldValue.serverTimestamp(),
-        'licenseNumber': 'PENDING',
-        'migratedAt': FieldValue.serverTimestamp(),
-        'name': agencyName,
+        'fullName': user.displayName ?? agencyName,
         'phone': _phone.text.trim(),
-        'planTier': existingPlan, // ✅ FIX: Inherit existing plan
-        'planExpiryDate': existingExpiry, // ✅ FIX: Inherit existing expiry
-        'isVerified': existingVerified, // ✅ FIX: Inherit verification status
-        'profileImageUrl': user.photoURL ?? "",
-        'propertiesSold': 0,
+        'role': 'reagent',
+        'authMethod': 'email_password',
+        'photoUrl': user.photoURL ?? "",
         'slug': finalSlug,
-        'specialties': ["Residential"],
-        'status': "active",
-        'totalListings': 0,
-        'userid': user.uid,
-        'verifiedAt': null,
+        'businessName': agencyName,
         'city': _city.text.trim(),
-        'ownerName': user.displayName ?? "Agent",
         'whatsappNumber': _whatsapp.text.trim(),
-        'type': "reagent"
-      });
+        'bio': _desc.text.trim(),
+        'specialty': 'Residential', // Default
+      };
+
+      // ✅ Call API to seamlessly upgrade existing user to Agent
+      await ApiService.registerUser(payload);
 
       if (mounted) {
         Navigator.pop(context);

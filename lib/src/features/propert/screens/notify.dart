@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/chat/chat_screen.dart'; // Import chat screen
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/hotels/screens/mybookings.dart';
 import 'package:guriup/src/features/propert/models/notification_model.dart';
 import 'package:guriup/src/features/propert/models/property_model.dart';
@@ -69,12 +70,10 @@ class NotificationsScreen extends StatelessWidget {
   Future<void> _navigateToProperty(
       BuildContext context, String propertyId) async {
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('property')
-          .doc(propertyId)
-          .get();
-      if (doc.exists) {
-        final property = Property.fromFirestore(doc);
+      // ✅ API FIX: Fetch property directly from backend
+      final property = await ApiService.getPropertyById(propertyId);
+      
+      if (property != null) {
         Navigator.of(context).push(
           MaterialPageRoute(
               builder: (context) => PropertyDetailScreen(property: property)),

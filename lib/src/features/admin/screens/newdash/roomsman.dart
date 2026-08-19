@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:guriup/src/features/hotels/add_edit_physical_room.dart';
 import 'package:intl/intl.dart';
 
@@ -15,8 +16,27 @@ import 'package:guriup/src/features/hotels/models/booking_models.dart';
 import 'package:guriup/src/features/hotels/models/booking_service.dart';
 import 'dart:ui'; // Required for BackdropFilter (Glassmorphism)
 
+class FakeDocumentSnapshot implements DocumentSnapshot {
+  final Map<String, dynamic> _data;
+  FakeDocumentSnapshot(this._data);
+  @override
+  String get id => _data['_id'] ?? _data['id'] ?? '';
+  @override
+  Map<String, dynamic> data() => _data;
+  @override
+  bool get exists => true;
+  @override
+  dynamic get(Object field) => _data[field.toString()];
+  @override
+  dynamic operator [](Object field) => _data[field.toString()];
+  @override
+  SnapshotMetadata get metadata => throw UnimplementedError();
+  @override
+  DocumentReference get reference => throw UnimplementedError();
+}
+
 // ============================================================================
-// 1. MAIN ROOMS LIST SCREEN
+// 1. MAIN ROOMS LIST SCREEN (Super Modern Command Center)
 // ============================================================================
 class RoomManagementScreen extends StatefulWidget {
   final String hotelId;
@@ -27,241 +47,803 @@ class RoomManagementScreen extends StatefulWidget {
 }
 
 class _RoomManagementScreenState extends State<RoomManagementScreen> {
+  String _mainTab = 'rooms'; // 'rooms', 'physical-rooms', 'availability'
   String _searchQuery = "";
   final TextEditingController _searchController = TextEditingController();
+
+  List<Room> _roomTypes = [];
+  List<PhysicalRoom> _physicalRooms = [];
+  List<Map<String, dynamic>> _bookings = [];
+  bool _isLoading = true;
+  DateTime _calendarStartDate = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchInventoryData();
+  }
+
+  Future<void> _fetchInventoryData() async {
+    setState(() => _isLoading = true);
+    try {
+      // 1. Fetch Room Types
+      final roomRes = await HotelApiService().getRooms(widget.hotelId);
+      if (roomRes.isSuccess && roomRes.data != null) {
+        _roomTypes = roomRes.data!.map((data) => Room.fromFirestore(FakeDocumentSnapshot(data))).toList();
+      }
+
+      // 2. Fetch Physical Rooms
+      final prSnap = await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').get();
+      _physicalRooms = prSnap.docs.map((d) => PhysicalRoom.fromFirestore(d)).toList();
+
+      // 3. Fetch Bookings
+      final bkSnap = await FirebaseFirestore.instance.collection('bookings').where('hotelId', isEqualTo: widget.hotelId).get();
+      _bookings = bkSnap.docs.map((d) => d.data()).toList();
+
+    } catch (e) {
+      debugPrint("Error fetching inventory: $e");
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  // --- KPI CALCULATIONS ---
+  int get _totalTypes => _roomTypes.length;
+  int get _totalPhysical => _physicalRooms.length;
+  int get _dirtyUnits => _physicalRooms.where((r) => r.housekeepingStatus == 'dirty').length;
+  int get _inMaintenance => _physicalRooms.where((r) => r.operationalStatus != 'active').length;
+
+  int get _occupiedToday {
+    int count = 0;
+    final today = DateTime.now();
+    for (var b in _bookings) {
+      if (['checked-in', 'confirmed'].contains(b['status'])) {
+        final cIn = (b['checkInDate'] as Timestamp?)?.toDate();
+        final cOut = (b['checkOutDate'] as Timestamp?)?.toDate();
+        if (cIn != null && cOut != null && today.isAfter(cIn) && today.isBefore(cOut)) {
+          count++;
+        }
+      }
+    }
+    return count.clamp(0, _totalPhysical);
+  }
+
+  int get _availableToday => (_totalPhysical - _occupiedToday - _inMaintenance).clamp(0, _totalPhysical);
+
+  Map<String, dynamic> _getRoomTypeStats(String roomTypeId) {
+    final linkedRooms = _physicalRooms.where((p) => p.roomTypeId == roomTypeId).toList();
+    final total = linkedRooms.length;
+    final dirty = linkedRooms.where((p) => p.housekeepingStatus == 'dirty').length;
+    final maint = linkedRooms.where((p) => p.operationalStatus != 'active').length;
+    
+    int occupied = 0;
+    final today = DateTime.now();
+    for (var pr in linkedRooms) {
+      bool isOcc = _bookings.any((b) {
+        if (!['checked-in', 'confirmed'].contains(b['status'])) return false;
+        final isThisRoom = b['physicalRoomId'] == pr.id || b['assignedRoomNumber'] == pr.roomNumber;
+        if (!isThisRoom) return false;
+        final cIn = (b['checkInDate'] as Timestamp?)?.toDate();
+        final cOut = (b['checkOutDate'] as Timestamp?)?.toDate();
+        return (cIn != null && cOut != null && today.isAfter(cIn) && today.isBefore(cOut));
+      });
+      if (isOcc) occupied++;
+    }
+    final available = (total - occupied - maint).clamp(0, total);
+    return {'total': total, 'available': available, 'occupied': occupied, 'dirty': dirty, 'maintenance': maint};
+  }
+
+  Future<void> _deleteRoomType(String roomId) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Theme.of(context).cardColor,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFFFFE4E6), borderRadius: BorderRadius.circular(12)),
+              child: const Icon(Icons.warning_rounded, color: Color(0xFFE11D48)),
+            ),
+            const SizedBox(width: 12),
+            Text("Delete Room", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 20)),
+          ],
+        ),
+        content: Text("Are you sure you want to permanently delete this room type? This cannot be undone.", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w600, fontSize: 14)),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text("Cancel", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.bold)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFE11D48),
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))
+            ),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text("Delete Room", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      try {
+        await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('rooms').doc(roomId).delete();
+        _fetchInventoryData(); // Refresh the UI
+      } catch (e) {
+        debugPrint("Delete error: $e");
+        setState(() => _isLoading = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        elevation: 0,
-        title: Text("Rooms Inventory",
-            style: GoogleFonts.poppins(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: theme.textTheme.bodyLarge?.color)),
-        iconTheme: IconThemeData(color: theme.textTheme.bodyLarge?.color),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: TextButton.icon(
-              style: TextButton.styleFrom(
-                backgroundColor: Colors.blue.withOpacity(0.1),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-              icon: const Icon(Icons.add_circle_rounded, color: Colors.blue, size: 22),
-              label: Text("Add Room", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: Colors.blue)),
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AddEditRoomPage(hotelId: widget.hotelId),
-                  ),
-                );
-              },
-            ),
-          )
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // --- SEARCH BAR ---
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: theme.cardColor,
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    if (!isDark)
-                      BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 15, offset: const Offset(0, 5))
-                  ],
-                ),
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (val) => setState(() => _searchQuery = val.toLowerCase()),
-                  style: GoogleFonts.poppins(color: theme.textTheme.bodyLarge?.color),
-                  decoration: InputDecoration(
-                    hintText: "Search room name or type...",
-                    hintStyle: GoogleFonts.poppins(color: Colors.grey),
-                    prefixIcon: const Icon(Icons.search_rounded, color: Colors.blue),
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
-                  ),
-                ),
-              ),
-            ),
-            
-            const SizedBox(height: 10),
-
-            // --- ROOMS LIST ---
-            Expanded(
-              child: StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance
-                    .collection('hotels')
-                    .doc(widget.hotelId)
-                    .collection('rooms')
-                    .limit(20) // PAGINATION
-                    .snapshots(),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator(color: Colors.blue));
-                  }
-                  if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                    return Center(
+      backgroundColor: bgColor,
+      body: _isLoading 
+        ? const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)))
+        : RefreshIndicator(
+            onRefresh: _fetchInventoryData,
+            color: const Color(0xFF2563EB),
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+              slivers: [
+                // --- MODERN HEADER ---
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 60, 20, 20),
+                    child: Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(32),
+                        border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                        boxShadow: [if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 20, offset: const Offset(0, 10))],
+                      ),
                       child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.king_bed_rounded, size: 60, color: Colors.grey[300]),
-                          const SizedBox(height: 16),
-                          Text("No rooms found.\nAdd a room to get started.",
-                              textAlign: TextAlign.center,
-                              style: GoogleFonts.poppins(color: Colors.grey, fontSize: 16)),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF), // blue-50
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: const Icon(Icons.layers_rounded, color: Color(0xFF2563EB), size: 28),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text("Room Inventory", style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: textColor, letterSpacing: -0.5)),
+                                    Text("Command center to manage room types, units & availability.", style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 24),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF2563EB),
+                                    foregroundColor: Colors.white,
+                                    elevation: 8,
+                                    shadowColor: const Color(0xFF2563EB).withOpacity(0.4),
+                                    padding: const EdgeInsets.symmetric(vertical: 16),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))
+                                  ),
+                                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditRoomPage(hotelId: widget.hotelId))).then((_) => _fetchInventoryData()),
+                                  icon: const Icon(Icons.add_rounded, size: 20),
+                                  label: Text("Add Room Type", style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13)),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF0F172A),
+                                    side: const BorderSide(color: Color(0xFFE2E8F0), width: 2),
+                                    padding: const EdgeInsets.symmetric(vertical: 16),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))
+                                  ),
+                                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditPhysicalRoomScreen(hotelId: widget.hotelId))).then((_) => _fetchInventoryData()),
+                                  icon: const Icon(Icons.door_front_door_rounded, color: Color(0xFF2563EB), size: 20),
+                                  label: Text("Add Physical", style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 13, color: isDark ? Colors.white : const Color(0xFF0F172A))),
+                                ),
+                              ),
+                            ],
+                          )
                         ],
-                      )
-                    );
-                  }
+                      ),
+                    ),
+                  ),
+                ),
 
-                  final allDocs = snapshot.data!.docs;
-                  final filteredDocs = allDocs.where((doc) {
-                    final data = doc.data() as Map<String, dynamic>;
-                    final name = (data['roomTypeName'] ?? '').toString().toLowerCase();
+                // --- 2. KPI SUMMARY CARDS ---
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: 130,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      children: [
+                        _buildKpiCard("Room Types", _totalTypes.toString(), Icons.bed_rounded, const Color(0xFF2563EB), const Color(0xFFEFF6FF), isDark, cardColor, textColor),
+                        _buildKpiCard("Physical Rooms", _totalPhysical.toString(), Icons.meeting_room_rounded, const Color(0xFF4F46E5), const Color(0xFFEEF2FF), isDark, cardColor, textColor),
+                        _buildKpiCard("Available Today", _availableToday.toString(), Icons.check_circle_rounded, const Color(0xFF10B981), const Color(0xFFECFDF5), isDark, cardColor, textColor),
+                        _buildKpiCard("Occupied Today", _occupiedToday.toString(), Icons.person_rounded, const Color(0xFFF59E0B), const Color(0xFFFFFBEB), isDark, cardColor, textColor),
+                        _buildKpiCard("Dirty Units", _dirtyUnits.toString(), Icons.auto_awesome_rounded, const Color(0xFFF97316), const Color(0xFFFFF7ED), isDark, cardColor, textColor),
+                        _buildKpiCard("In Maintenance", _inMaintenance.toString(), Icons.gpp_maybe_rounded, const Color(0xFFE11D48), const Color(0xFFFFF1F2), isDark, cardColor, textColor),
+                      ],
+                    ),
+                  ),
+                ),
 
-                    if (_searchQuery.isNotEmpty && !name.contains(_searchQuery)) {
-                      return false;
-                    }
-                    return true;
-                  }).toList();
+                // --- 3. NAVIGATION TABS ---
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 16),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9), // slate-100
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          children: [
+                            _buildTabButton('rooms', 'Room Types ($_totalTypes)', Icons.bed_rounded),
+                            _buildTabButton('physical-rooms', 'Physical Rooms ($_totalPhysical)', Icons.door_front_door_rounded),
+                            _buildTabButton('availability', 'Availability Matrix', Icons.calendar_month_rounded),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
 
-                  return ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 100), 
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: filteredDocs.length,
-                    itemBuilder: (context, index) {
-                      final doc = filteredDocs[index];
-                      final roomType = Room.fromFirestore(doc);
-                      return _buildRoomTypeCard(roomType, theme, isDark);
-                    },
-                  );
-                },
-              ),
+                // --- 4. TAB CONTENT ---
+                if (_mainTab == 'rooms') _buildRoomTypesTab(cardColor, textColor, isDark),
+                if (_mainTab == 'physical-rooms') _buildPhysicalRoomsTab(cardColor, textColor, isDark),
+                if (_mainTab == 'availability') _buildAvailabilityTab(cardColor, textColor, isDark),
+
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
+              ],
             ),
+          ),
+    );
+  }
+
+  // ==========================================================================
+  // TAB BUTTONS
+  // ==========================================================================
+  Widget _buildTabButton(String tabKey, String label, IconData icon) {
+    final isActive = _mainTab == tabKey;
+    return GestureDetector(
+      onTap: () => setState(() => _mainTab = tabKey),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        decoration: BoxDecoration(
+          color: isActive ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [if (isActive) BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))]
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: isActive ? const Color(0xFF2563EB) : const Color(0xFF64748B)),
+            const SizedBox(width: 8),
+            Text(label, style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: isActive ? const Color(0xFF2563EB) : const Color(0xFF64748B))),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildRoomTypeCard(Room room, ThemeData theme, bool isDark) {
-    final hasImage = room.images.isNotEmpty;
-    final displayImage = hasImage ? room.images.first : '';
-
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => RoomTypeDashboard(
-                hotelId: widget.hotelId, roomTypeId: room.id),
+  // ==========================================================================
+  // KPI CARD
+  // ==========================================================================
+  Widget _buildKpiCard(String title, String value, IconData icon, Color iconColor, Color iconBg, bool isDark, Color cardColor, Color textColor) {
+    return Container(
+      width: 140,
+      margin: const EdgeInsets.only(right: 16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0).withOpacity(0.8)),
+        boxShadow: [if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 15, offset: const Offset(0, 8))],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: isDark ? iconColor.withOpacity(0.2) : iconBg, borderRadius: BorderRadius.circular(14)),
+            child: Icon(icon, color: iconColor, size: 20),
           ),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 20),
-        decoration: BoxDecoration(
-          color: theme.cardColor,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.04)),
-          boxShadow: [
-            if (!isDark)
-              BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 24, offset: const Offset(0, 10))
-          ],
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value, style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: textColor, height: 1.1)),
+              const SizedBox(height: 2),
+              Text(title, style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w800, color: const Color(0xFF94A3B8), letterSpacing: 0.5)), // slate-400
+            ],
+          )
+        ],
+      ),
+    );
+  }
+
+  // ==========================================================================
+  // TAB 1: ROOM TYPES VIEW
+  // ==========================================================================
+  Widget _buildRoomTypesTab(Color cardColor, Color textColor, bool isDark) {
+    if (_roomTypes.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const SizedBox(height: 40),
+              Icon(Icons.bed_rounded, size: 80, color: Colors.grey[300]),
+              const SizedBox(height: 24),
+              Text("No Room Types Configured", style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.w900, color: textColor)),
+              const SizedBox(height: 8),
+              Text("Create categories (e.g., Deluxe King) to start selling.", textAlign: TextAlign.center, style: GoogleFonts.poppins(color: const Color(0xFF64748B))),
+            ],
+          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // HERO IMAGE
-            Stack(
-              children: [
-                ClipRRect(
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                  child: SizedBox(
-                    height: 160,
-                    width: double.infinity,
-                    child: hasImage
-                        ? CachedNetworkImage(imageUrl: displayImage, fit: BoxFit.cover)
-                        : Container(color: isDark ? Colors.grey[800] : Colors.grey[200], child: const Icon(Icons.hotel_rounded, size: 50, color: Colors.grey)),
-                  ),
-                ),
-                Positioned(
-                  top: 16,
-                  right: 16,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(color: Colors.black.withOpacity(0.5), borderRadius: BorderRadius.circular(16)),
-                        child: Text("\$${room.activePrice.toInt()} / night", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
-                      ),
-                    ),
-                  ),
-                )
-              ],
-            ),
-            // DETAILS
-            Padding(
-              padding: const EdgeInsets.all(20),
+      );
+    }
+
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate(
+          (context, index) {
+            final room = _roomTypes[index];
+            final stats = _getRoomTypeStats(room.id);
+            final hasImage = room.images.isNotEmpty;
+            final isPublished = true; // Use room status if available in your model
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 24),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(36),
+                border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                boxShadow: [if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 24, offset: const Offset(0, 12))],
+              ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(room.roomTypeName, style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w800, color: theme.textTheme.bodyLarge?.color)),
-                  const SizedBox(height: 8),
-                  Row(
+                  // MEDIA HEADER
+                  Stack(
                     children: [
-                      Icon(Icons.group_rounded, size: 16, color: Colors.grey[500]),
-                      const SizedBox(width: 6),
-                      Text(room.maxOccupancy, style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.grey[600])),
+                      ClipRRect(
+                        borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
+                        child: SizedBox(
+                          height: 180, width: double.infinity,
+                          child: hasImage
+                              ? CachedNetworkImage(imageUrl: room.images.first, fit: BoxFit.cover)
+                              : Container(color: const Color(0xFFF1F5F9), child: const Icon(Icons.bed_rounded, size: 60, color: Color(0xFFCBD5E1))),
+                        ),
+                      ),
+                      Positioned(
+                        top: 20, left: 20,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(color: isPublished ? const Color(0xFF10B981) : const Color(0xFF0F172A), borderRadius: BorderRadius.circular(20), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 8)]),
+                          child: Text(isPublished ? 'PUBLISHED' : 'DRAFT', style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: 1.0)),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 20, right: 20,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              decoration: BoxDecoration(color: Colors.black.withOpacity(0.6), borderRadius: BorderRadius.circular(16)),
+                              child: Text("\$${room.activePrice.toInt()} / night", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.white)),
+                            ),
+                          ),
+                        ),
+                      )
                     ],
                   ),
-                  const SizedBox(height: 16),
                   
-                  // LIVE PHYSICAL INVENTORY COUNTER
-                  StreamBuilder<QuerySnapshot>(
-                    stream: FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: room.id).snapshots(),
-                    builder: (context, snap) {
-                      int totalUnits = snap.hasData ? snap.data!.docs.length : 0;
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(color: isDark ? Colors.grey[800] : Colors.blue[50], borderRadius: BorderRadius.circular(12)),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text("Total Physical Rooms", style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey[600])),
-                            Text("$totalUnits Units", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w900, color: const Color(0xFF1565C0))),
-                          ],
+                  // DETAILS
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(room.roomTypeName, style: GoogleFonts.poppins(fontSize: 22, fontWeight: FontWeight.w900, color: textColor, letterSpacing: -0.5)),
+                        const SizedBox(height: 6),
+                        Text("${room.maxOccupancy} Guests • ${stats['total']} Units", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF64748B))),
+                        const SizedBox(height: 20),
+
+                        // Mini Stat Breakdown
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(20), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFF1F5F9))),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text("TODAY's INVENTORY", style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.0)),
+                              const SizedBox(height: 12),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  _miniStat("Avail", stats['available'].toString(), const Color(0xFF10B981), const Color(0xFFD1FAE5)),
+                                  _miniStat("Occ", stats['occupied'].toString(), const Color(0xFFF59E0B), const Color(0xFFFEF3C7)),
+                                  _miniStat("Dirty", stats['dirty'].toString(), const Color(0xFFF97316), const Color(0xFFFFEDD5)),
+                                  _miniStat("Maint", stats['maintenance'].toString(), const Color(0xFFE11D48), const Color(0xFFFFE4E6)),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                      );
-                    }
+                        const SizedBox(height: 20),
+
+                        // Super Modern Actions Row
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFEFF6FF), // Soft blue bg
+                                  foregroundColor: const Color(0xFF2563EB), // Deep blue text
+                                  elevation: 0,
+                                  padding: const EdgeInsets.symmetric(vertical: 14),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))
+                                ),
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RoomTypeDashboard(hotelId: widget.hotelId, roomTypeId: room.id))).then((_) => _fetchInventoryData()),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text("Manage Details", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 13)),
+                                    const SizedBox(width: 6),
+                                    const Icon(Icons.arrow_forward_rounded, size: 16),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            // Modern Edit Button
+                            Container(
+                              decoration: BoxDecoration(
+                                color: isDark ? Colors.white10 : const Color(0xFFF8FAFC), 
+                                border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)), 
+                                borderRadius: BorderRadius.circular(16)
+                              ),
+                              child: IconButton(
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditRoomPage(hotelId: widget.hotelId, roomId: room.id))).then((_) => _fetchInventoryData()),
+                                icon: const Icon(Icons.edit_rounded, color: Color(0xFF64748B), size: 20),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            // Modern Delete Button
+                            Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFF1F2), // rose-50
+                                border: Border.all(color: const Color(0xFFFFE4E6)), // rose-100
+                                borderRadius: BorderRadius.circular(16)
+                              ),
+                              child: IconButton(
+                                onPressed: () => _deleteRoomType(room.id),
+                                icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFE11D48), size: 20), // rose-600
+                              ),
+                            ),
+                          ],
+                        )
+                      ],
+                    ),
                   )
                 ],
               ),
-            )
+            );
+          },
+          childCount: _roomTypes.length,
+        ),
+      ),
+    );
+  }
+
+  Widget _miniStat(String label, String val, Color color, Color bg) {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
+          child: Text(val, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w900, color: color)),
+        ),
+        const SizedBox(height: 4),
+        Text(label, style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w700, color: const Color(0xFF64748B))),
+      ],
+    );
+  }
+
+  // ==========================================================================
+  // TAB 2: PHYSICAL ROOMS VIEW
+  // ==========================================================================
+  Widget _buildPhysicalRoomsTab(Color cardColor, Color textColor, bool isDark) {
+    final filteredRooms = _physicalRooms.where((r) {
+      if (_searchQuery.isEmpty) return true;
+      return r.roomNumber.toLowerCase().contains(_searchQuery) || r.roomTypeName.toLowerCase().contains(_searchQuery);
+    }).toList();
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Column(
+          children: [
+            // Search Bar
+            Container(
+              decoration: BoxDecoration(
+                color: cardColor, borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
+              ),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
+                style: GoogleFonts.poppins(color: textColor, fontWeight: FontWeight.w600),
+                decoration: InputDecoration(
+                  hintText: "Search room number or type...",
+                  hintStyle: GoogleFonts.poppins(color: const Color(0xFF94A3B8)),
+                  prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF2563EB)),
+                  border: InputBorder.none, contentPadding: const EdgeInsets.all(20),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // List
+            if (filteredRooms.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(40),
+                child: Center(child: Text("No physical rooms match your search.", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w600))),
+              )
+            else
+              Container(
+                decoration: BoxDecoration(
+                  color: cardColor, borderRadius: BorderRadius.circular(32),
+                  border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                  boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 20, offset: const Offset(0, 10))]
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: filteredRooms.length,
+                  separatorBuilder: (context, i) => Divider(color: isDark ? Colors.white10 : const Color(0xFFF1F5F9), height: 1),
+                  itemBuilder: (context, i) {
+                    final pr = filteredRooms[i];
+                    final isActive = pr.operationalStatus == 'active';
+                    final isClean = pr.housekeepingStatus == 'clean' || pr.housekeepingStatus == 'inspected';
+                    
+                    return InkWell(
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PhysicalRoomDashboard(hotelId: widget.hotelId, room: pr))).then((_) => _fetchInventoryData()),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 56, height: 56,
+                              decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFE2E8F0))),
+                              child: Center(child: Text("#${pr.roomNumber}", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w900, color: const Color(0xFF0F172A)))),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(pr.roomTypeName, style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w800, color: const Color(0xFF2563EB))),
+                                  const SizedBox(height: 4),
+                                  Text("Floor ${pr.floor.isEmpty ? '—' : pr.floor} • Wing ${pr.building.isEmpty ? '—' : pr.building}", style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(color: isActive ? const Color(0xFFD1FAE5) : const Color(0xFFFFE4E6), borderRadius: BorderRadius.circular(8)),
+                                  child: Text(pr.operationalStatus.replaceAll('_', ' ').toUpperCase(), style: GoogleFonts.poppins(fontSize: 9, fontWeight: FontWeight.w900, color: isActive ? const Color(0xFF065F46) : const Color(0xFF9F1239))),
+                                ),
+                                const SizedBox(height: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(color: isClean ? const Color(0xFFCCFBF1) : const Color(0xFFFFEDD5), borderRadius: BorderRadius.circular(8)),
+                                  child: Text(pr.housekeepingStatus.toUpperCase(), style: GoogleFonts.poppins(fontSize: 9, fontWeight: FontWeight.w900, color: isClean ? const Color(0xFF115E59) : const Color(0xFF9A3412))),
+                                ),
+                              ],
+                            )
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              )
           ],
         ),
       ),
+    );
+  }
+
+  // ==========================================================================
+  // TAB 3: AVAILABILITY MATRIX (7-DAY CALENDAR)
+  // ==========================================================================
+  Widget _buildAvailabilityTab(Color cardColor, Color textColor, bool isDark) {
+    if (_roomTypes.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.all(40),
+          child: Center(child: Text("Add Room Types to view availability.", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w600))),
+        ),
+      );
+    }
+
+    final dates = List.generate(7, (i) => _calendarStartDate.add(Duration(days: i)));
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Container(
+          decoration: BoxDecoration(
+            color: cardColor, borderRadius: BorderRadius.circular(32),
+            border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+            boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 24, offset: const Offset(0, 10))]
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text("7-Day Forecast", style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
+                    Row(
+                      children: [
+                        _legendDot("Avail", const Color(0xFF10B981)), const SizedBox(width: 12),
+                        _legendDot("Limit", const Color(0xFFF59E0B)), const SizedBox(width: 12),
+                        _legendDot("Sold", const Color(0xFFE11D48)),
+                      ],
+                    )
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFF1F5F9)),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: DataTable(
+                  horizontalMargin: 24,
+                  columnSpacing: 24,
+                  headingRowHeight: 70,
+                  dataRowMaxHeight: 80,
+                  dataRowMinHeight: 80,
+                  dividerThickness: 1,
+                  columns: [
+                    DataColumn(label: Text("Room Category", style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.0))),
+                    ...dates.map((d) => DataColumn(
+                      label: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(DateFormat('EEE').format(d).toUpperCase(), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: const Color(0xFF0F172A))),
+                          Text(DateFormat('MMM dd').format(d), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
+                        ],
+                      )
+                    )).toList()
+                  ],
+                  rows: _roomTypes.map((rt) {
+                    final linkedRooms = _physicalRooms.where((p) => p.roomTypeId == rt.id).toList();
+                    final total = linkedRooms.length;
+                    final maint = linkedRooms.where((p) => p.operationalStatus != 'active').length;
+
+                    return DataRow(
+                      cells: [
+                        DataCell(
+                          Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(rt.roomTypeName, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w900, color: textColor)),
+                              Text("Total: $total units", style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w600, color: const Color(0xFF94A3B8))),
+                            ],
+                          )
+                        ),
+                        ...dates.map((d) {
+                          // Calc occupied for this specific day
+                          int occCount = 0;
+                          final dateCompare = DateTime(d.year, d.month, d.day);
+                          
+                          for (var b in _bookings) {
+                            if (!['checked-in', 'confirmed'].contains(b['status'])) continue;
+                            
+                            bool isThisRoom = b['roomId'] == rt.id || linkedRooms.any((pr) => b['physicalRoomId'] == pr.id || b['assignedRoomNumber'] == pr.roomNumber);
+                            if (isThisRoom) {
+                              final cIn = (b['checkInDate'] as Timestamp?)?.toDate();
+                              final cOut = (b['checkOutDate'] as Timestamp?)?.toDate();
+                              if (cIn != null && cOut != null) {
+                                final inNorm = DateTime(cIn.year, cIn.month, cIn.day);
+                                final outNorm = DateTime(cOut.year, cOut.month, cOut.day);
+                                if ((dateCompare.isAtSameMomentAs(inNorm) || dateCompare.isAfter(inNorm)) && dateCompare.isBefore(outNorm)) {
+                                  occCount++;
+                                }
+                              }
+                            }
+                          }
+                          final avail = (total - maint - occCount).clamp(0, total);
+                          final isSoldOut = avail == 0;
+                          final isLimit = avail > 0 && avail <= 2;
+                          
+                          Color cellColor = const Color(0xFF10B981); // Green
+                          Color cellBg = const Color(0xFFD1FAE5);
+                          if (isSoldOut) { cellColor = const Color(0xFFE11D48); cellBg = const Color(0xFFFFE4E6); }
+                          else if (isLimit) { cellColor = const Color(0xFFF59E0B); cellBg = const Color(0xFFFEF3C7); }
+
+                          return DataCell(
+                            Center(
+                              child: Container(
+                                width: 44, height: 44,
+                                decoration: BoxDecoration(color: cellBg, borderRadius: BorderRadius.circular(14), border: Border.all(color: cellColor.withOpacity(0.3))),
+                                child: Center(child: Text(avail.toString(), style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w900, color: cellColor))),
+                              ),
+                            )
+                          );
+                        }).toList()
+                      ]
+                    );
+                  }).toList(),
+                ),
+              )
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _legendDot(String text, Color color) {
+    return Row(
+      children: [
+        Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        const SizedBox(width: 4),
+        Text(text, style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w800, color: const Color(0xFF64748B))),
+      ],
     );
   }
 }
 // ============================================================================
-// 2. ROOM TYPE DASHBOARD (PMS Engine & Physical Rooms List)
+// 2. ROOM TYPE DASHBOARD (Modern Detail View)
 // ============================================================================
 class RoomTypeDashboard extends StatefulWidget {
   final String hotelId;
@@ -274,321 +856,338 @@ class RoomTypeDashboard extends StatefulWidget {
 }
 
 class _RoomTypeDashboardState extends State<RoomTypeDashboard> {
+  List<Map<String, dynamic>> _bookings = [];
+  bool _isLoadingBookings = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchBookings();
+  }
+
+  Future<void> _fetchBookings() async {
+    final snap = await FirebaseFirestore.instance.collection('bookings').where('hotelId', isEqualTo: widget.hotelId).get();
+    if (mounted) {
+      setState(() {
+        _bookings = snap.docs.map((d) => d.data()).toList();
+        _isLoadingBookings = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: bgColor,
       body: StreamBuilder<DocumentSnapshot>(
         stream: FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('rooms').doc(widget.roomTypeId).snapshots(),
         builder: (context, roomSnapshot) {
-          if (!roomSnapshot.hasData) return const Center(child: CircularProgressIndicator());
+          if (!roomSnapshot.hasData) return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
           final roomData = roomSnapshot.data!.data() as Map<String, dynamic>? ?? {};
           final room = Room.fromFirestore(roomSnapshot.data!);
 
-          return CustomScrollView(
-            physics: const BouncingScrollPhysics(),
-            slivers: [
-              // --- HERO HEADER ---
-              SliverAppBar(
-                expandedHeight: 320,
-                pinned: true,
-                backgroundColor: theme.scaffoldBackgroundColor,
-                iconTheme: const IconThemeData(color: Colors.white),
-                actions: [
-                  Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+          return StreamBuilder<QuerySnapshot>(
+            stream: FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: widget.roomTypeId).snapshots(),
+            builder: (context, prSnap) {
+              final linkedRooms = prSnap.hasData ? prSnap.data!.docs.map((d) => PhysicalRoom.fromFirestore(d)).toList() : <PhysicalRoom>[];
+              
+              // STATS CALCULATION
+              final total = linkedRooms.length;
+              final dirty = linkedRooms.where((p) => p.housekeepingStatus == 'dirty').length;
+              final maintenance = linkedRooms.where((p) => p.operationalStatus != 'active').length;
+              
+              int occupiedCount = 0;
+              final today = DateTime.now();
+              for (var pr in linkedRooms) {
+                bool isOccupied = _bookings.any((b) {
+                  if (!['confirmed', 'checked-in'].contains(b['status'])) return false;
+                  bool matchesRoom = b['physicalRoomId'] == pr.id || b['assignedRoomNumber'] == pr.roomNumber;
+                  if (!matchesRoom) return false;
+                  final cIn = (b['checkInDate'] as Timestamp?)?.toDate();
+                  final cOut = (b['checkOutDate'] as Timestamp?)?.toDate();
+                  return cIn != null && cOut != null && today.isAfter(cIn) && today.isBefore(cOut);
+                });
+                if (isOccupied) occupiedCount++;
+              }
+              final availableCount = (total - occupiedCount - maintenance).clamp(0, total);
+
+              return CustomScrollView(
+                physics: const BouncingScrollPhysics(),
+                slivers: [
+                  // --- HERO HEADER ---
+                  SliverAppBar(
+                    expandedHeight: 280,
+                    pinned: true,
+                    backgroundColor: bgColor,
+                    iconTheme: IconThemeData(color: isDark ? Colors.white : const Color(0xFF0F172A)),
+                    actions: [
+                      Padding(
+                        padding: const EdgeInsets.all(8.0),
                         child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.black.withOpacity(0.4),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: Colors.white.withOpacity(0.2))
-                          ),
+                          decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(16), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
                           child: IconButton(
-                            icon: const Icon(Icons.edit_rounded, color: Colors.white),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => AddEditRoomPage(
-                                      hotelId: widget.hotelId, roomId: widget.roomTypeId),
-                                ),
-                              );
-                            },
+                            icon: const Icon(Icons.edit_rounded, color: Color(0xFF475569)),
+                            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditRoomPage(hotelId: widget.hotelId, roomId: widget.roomTypeId))),
                           ),
-                        ),
-                      ),
-                    ),
-                  )
-                ],
-                flexibleSpace: FlexibleSpaceBar(
-                  background: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      room.images.isNotEmpty
-                          ? PageView.builder(
-                              itemCount: room.images.length,
-                              itemBuilder: (context, i) => CachedNetworkImage(
-                                imageUrl: room.images[i],
-                                fit: BoxFit.cover,
-                              ),
-                            )
-                          : Container(color: Colors.grey[800], child: const Icon(Icons.hotel, size: 80, color: Colors.white30)),
-                      
-                      // Modern Deep Gradient
-                      Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.black.withOpacity(0.6),
-                              Colors.transparent,
-                              Colors.black.withOpacity(0.95)
-                            ],
-                          ),
-                        ),
-                      ),
-                      
-                      Positioned(
-                        bottom: 24,
-                        left: 24,
-                        right: 24,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              decoration: BoxDecoration(
-                                  color: const Color(0xFF1565C0),
-                                  borderRadius: BorderRadius.circular(12),
-                                  boxShadow: [BoxShadow(color: const Color(0xFF1565C0).withOpacity(0.4), blurRadius: 10)]
-                              ),
-                              child: Text("ROOM TYPE INVENTORY", style: GoogleFonts.poppins(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1.2)),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(room.roomTypeName,
-                                style: GoogleFonts.poppins(fontSize: 34, fontWeight: FontWeight.w900, color: Colors.white, height: 1.1)),
-                          ],
                         ),
                       )
                     ],
-                  ),
-                ),
-              ),
-              
-              // --- DASHBOARD CONTENT ---
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // CALENDAR CTA
-                      Container(
-                        width: double.infinity,
-                        height: 75,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: [
-                            BoxShadow(color: const Color(0xFF1565C0).withOpacity(0.3), blurRadius: 24, offset: const Offset(0, 10))
-                          ]
-                        ),
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF1565C0),
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
-                          onPressed: () {
-                            showModalBottomSheet(
-                              context: context,
-                              isScrollControlled: true,
-                              backgroundColor: Colors.transparent,
-                              builder: (context) => RoomAvailabilityDialog(
-                                hotelId: widget.hotelId,
-                                roomTypeId: widget.roomTypeId,
-                                roomData: roomData,
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.calendar_month_rounded, color: Colors.white, size: 28),
-                          label: Text("Open Master Calendar",
-                              style: GoogleFonts.poppins(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                        ),
-                      ),
-                      const SizedBox(height: 48),
-
-                      // --- PHYSICAL ROOMS SECTION ---
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    flexibleSpace: FlexibleSpaceBar(
+                      background: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          Text("Physical Rooms", style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+                          room.images.isNotEmpty
+                              ? CachedNetworkImage(imageUrl: room.images.first, fit: BoxFit.cover)
+                              : Container(color: const Color(0xFFE2E8F0), child: const Icon(Icons.bed_rounded, size: 80, color: Color(0xFFCBD5E1))),
                           Container(
                             decoration: BoxDecoration(
-                              color: const Color(0xFF1565C0).withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(16)
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter, end: Alignment.bottomCenter,
+                                colors: [Colors.black.withOpacity(0.1), Colors.black.withOpacity(0.8)],
+                              ),
                             ),
-                            child: TextButton.icon(
-                              onPressed: () {
-                                 Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => AddEditPhysicalRoomScreen(
-                                        hotelId: widget.hotelId,
+                          ),
+                          Positioned(
+                            bottom: 24, left: 24, right: 24,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(color: const Color(0xFF10B981), borderRadius: BorderRadius.circular(8)),
+                                      child: Text("PUBLISHED", style: GoogleFonts.poppins(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1.0)),
                                     ),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.add_rounded, color: Color(0xFF1565C0)),
-                              label: Text("Add Unit", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: const Color(0xFF1565C0))),
+                                    const SizedBox(width: 8),
+                                    Text("\$${room.activePrice.toInt()} / night", style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900)),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                Text(room.roomTypeName, style: GoogleFonts.poppins(fontSize: 32, fontWeight: FontWeight.w900, color: Colors.white, height: 1.1, letterSpacing: -0.5)),
+                              ],
                             ),
                           )
                         ],
                       ),
-                      const SizedBox(height: 24),
+                    ),
+                  ),
+                  
+                  // --- DASHBOARD CONTENT ---
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 1. INVENTORY OVERVIEW
+                          Text("INVENTORY OVERVIEW", style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.2)),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(child: _kpiBox("Total Units", total.toString(), textColor, const Color(0xFFF1F5F9), isDark)),
+                              const SizedBox(width: 8),
+                              Expanded(child: _kpiBox("Available", availableCount.toString(), const Color(0xFF10B981), const Color(0xFFECFDF5), isDark)),
+                              const SizedBox(width: 8),
+                              Expanded(child: _kpiBox("Occupied", occupiedCount.toString(), const Color(0xFF4F46E5), const Color(0xFFEEF2FF), isDark)),
+                              const SizedBox(width: 8),
+                              Expanded(child: _kpiBox("Dirty", dirty.toString(), const Color(0xFFF97316), const Color(0xFFFFEDD5), isDark)),
+                              const SizedBox(width: 8),
+                              Expanded(child: _kpiBox("Maint", maintenance.toString(), const Color(0xFFE11D48), const Color(0xFFFFE4E6), isDark)),
+                            ],
+                          ),
+                          const SizedBox(height: 32),
 
-                      // Physical Rooms Stream
-                      StreamBuilder<QuerySnapshot>(
-                        stream: FirebaseFirestore.instance
-                            .collection('hotels')
-                            .doc(widget.hotelId)
-                            .collection('physicalRooms')
-                            .where('roomTypeId', isEqualTo: widget.roomTypeId)
-                            .orderBy('roomNumber')
-                            .snapshots(),
-                        builder: (context, prSnap) {
-                          if (prSnap.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-                          if (!prSnap.hasData || prSnap.data!.docs.isEmpty) {
-                            return Container(
-                              padding: const EdgeInsets.all(40),
-                              width: double.infinity,
+                          // 2. ROOM DETAILS
+                          Container(
+                            padding: const EdgeInsets.all(24),
+                            decoration: BoxDecoration(
+                              color: cardColor, borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                              boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text("Room Details", style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
+                                const SizedBox(height: 16),
+                                _detailRow("Maximum Guests", room.maxOccupancy, textColor),
+                                _detailRow("Adults", roomData['adults']?.toString() ?? '2', textColor),
+                                _detailRow("Children", roomData['children']?.toString() ?? '0', textColor),
+                                _detailRow("Bed Type", roomData['beds'] != null && roomData['beds'].isNotEmpty ? roomData['beds'][0]['type'] : 'Standard', textColor),
+                                _detailRow("Room Size", "${roomData['roomSize'] ?? '--'} m²", textColor, isLast: true),
+                                const SizedBox(height: 24),
+                                Text("Description", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w800, color: textColor)),
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(16)),
+                                  child: Text(roomData['description'] ?? 'No description provided.', style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFF64748B), fontWeight: FontWeight.w500)),
+                                )
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 32),
+
+                          // 3. PHYSICAL ROOMS HEADER & LIST
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text("Physical Rooms — $total", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w900, color: textColor)),
+                              Row(
+                                children: [
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(backgroundColor: const Color(0xFFEFF6FF), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                                    onPressed: () => showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: Colors.transparent, builder: (_) => RoomAvailabilityDialog(hotelId: widget.hotelId, roomTypeId: widget.roomTypeId, roomData: roomData)),
+                                    icon: const Icon(Icons.calendar_month_rounded, color: Color(0xFF2563EB), size: 16),
+                                    label: Text("Calendar", style: GoogleFonts.poppins(fontWeight: FontWeight.w800, color: const Color(0xFF2563EB), fontSize: 12)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(backgroundColor: const Color(0xFFEFF6FF), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditPhysicalRoomScreen(hotelId: widget.hotelId))),
+                                    icon: const Icon(Icons.add_rounded, color: Color(0xFF2563EB), size: 16),
+                                    label: Text("Add Unit", style: GoogleFonts.poppins(fontWeight: FontWeight.w800, color: const Color(0xFF2563EB), fontSize: 12)),
+                                  ),
+                                ],
+                              )
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+
+                          if (linkedRooms.isEmpty)
+                            Container(
+                              width: double.infinity, padding: const EdgeInsets.all(32),
+                              decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
+                              child: Column(
+                                children: [
+                                  const Icon(Icons.door_front_door_rounded, size: 40, color: Color(0xFFCBD5E1)),
+                                  const SizedBox(height: 12),
+                                  Text("No physical rooms linked yet.", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            )
+                          else
+                            Container(
                               decoration: BoxDecoration(
-                                color: isDark ? Colors.grey[900] : Colors.grey[50],
-                                borderRadius: BorderRadius.circular(32),
-                                border: Border.all(color: isDark ? Colors.white10 : Colors.grey.shade200)
+                                color: cardColor, borderRadius: BorderRadius.circular(24),
+                                border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                                boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
                               ),
                               child: Column(
                                 children: [
                                   Container(
-                                    padding: const EdgeInsets.all(20),
-                                    decoration: BoxDecoration(color: Colors.grey.withOpacity(0.1), shape: BoxShape.circle),
-                                    child: Icon(Icons.meeting_room_outlined, size: 48, color: Colors.grey[400])
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                    decoration: BoxDecoration(color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC), borderRadius: const BorderRadius.vertical(top: Radius.circular(24)), border: Border(bottom: BorderSide(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)))),
+                                    child: Row(
+                                      children: [
+                                        Expanded(flex: 2, child: Text("ROOM", style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8)))),
+                                        Expanded(flex: 2, child: Text("STATUS", style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8)))),
+                                        Expanded(flex: 2, child: Text("HOUSEKEEPING", style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8)))),
+                                        const SizedBox(width: 40),
+                                      ],
+                                    ),
                                   ),
-                                  const SizedBox(height: 24),
-                                  Text("No physical rooms mapped.", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: theme.textTheme.bodyLarge?.color)),
-                                  const SizedBox(height: 8),
-                                  Text("Add actual room numbers (e.g. 101, 102) to manage housekeeping and maintenance.", textAlign: TextAlign.center, style: GoogleFonts.poppins(color: Colors.grey[600], fontSize: 13)),
+                                  ...linkedRooms.map((pr) {
+                                    final isActive = pr.operationalStatus == 'active';
+                                    final isClean = pr.housekeepingStatus == 'clean' || pr.housekeepingStatus == 'inspected';
+                                    
+                                    bool isOcc = _bookings.any((b) {
+                                      if (!['confirmed', 'checked-in'].contains(b['status'])) return false;
+                                      if (b['physicalRoomId'] != pr.id && b['assignedRoomNumber'] != pr.roomNumber) return false;
+                                      final cIn = (b['checkInDate'] as Timestamp?)?.toDate();
+                                      final cOut = (b['checkOutDate'] as Timestamp?)?.toDate();
+                                      return cIn != null && cOut != null && today.isAfter(cIn) && today.isBefore(cOut);
+                                    });
+
+                                    String statusTxt = 'Available';
+                                    Color statusCol = const Color(0xFF10B981);
+                                    Color statusBg = const Color(0xFFD1FAE5);
+                                    if (!isActive) { statusTxt = 'Maint'; statusCol = const Color(0xFFE11D48); statusBg = const Color(0xFFFFE4E6); }
+                                    else if (isOcc) { statusTxt = 'Occupied'; statusCol = const Color(0xFF4F46E5); statusBg = const Color(0xFFEEF2FF); }
+
+                                    return InkWell(
+                                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PhysicalRoomDashboard(hotelId: widget.hotelId, room: pr))),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                                        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: isDark ? Colors.white10 : const Color(0xFFF1F5F9)))),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              flex: 2,
+                                              child: Row(
+                                                children: [
+                                                  Container(padding: const EdgeInsets.all(6), decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(8)), child: const Icon(Icons.door_front_door_rounded, size: 14, color: Color(0xFF94A3B8))),
+                                                  const SizedBox(width: 8),
+                                                  Text(pr.roomNumber, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w900, color: textColor)),
+                                                ],
+                                              ),
+                                            ),
+                                            Expanded(flex: 2, child: Align(alignment: Alignment.centerLeft, child: Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(6)), child: Text(statusTxt.toUpperCase(), style: GoogleFonts.poppins(fontSize: 9, fontWeight: FontWeight.w900, color: statusCol))))),
+                                            Expanded(flex: 2, child: Align(alignment: Alignment.centerLeft, child: Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: isClean ? const Color(0xFFCCFBF1) : const Color(0xFFFFEDD5), borderRadius: BorderRadius.circular(6)), child: Text(pr.housekeepingStatus.toUpperCase(), style: GoogleFonts.poppins(fontSize: 9, fontWeight: FontWeight.w900, color: isClean ? const Color(0xFF115E59) : const Color(0xFF9A3412)))))),
+                                            const Icon(Icons.chevron_right_rounded, color: Color(0xFFCBD5E1), size: 20),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
                                 ],
                               ),
-                            );
-                          }
-
-                          final physicalRooms = prSnap.data!.docs.map((d) => PhysicalRoom.fromFirestore(d)).toList();
-
-                          return ListView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: physicalRooms.length,
-                            itemBuilder: (context, index) {
-                              return _buildPhysicalRoomCard(physicalRooms[index], theme, isDark);
-                            }
-                          );
-                        }
+                            ),
+                          const SizedBox(height: 60),
+                        ],
                       ),
-
-                      const SizedBox(height: 60),
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           );
         },
       ),
     );
   }
 
-  Widget _buildPhysicalRoomCard(PhysicalRoom room, ThemeData theme, bool isDark) {
-    Color opColor = Colors.green;
-    if (room.operationalStatus == 'out_of_order') opColor = Colors.orange;
-    if (room.operationalStatus == 'out_of_service') opColor = Colors.red;
-    if (room.operationalStatus == 'maintenance') opColor = Colors.redAccent;
+  Widget _kpiBox(String label, String value, Color color, Color bg, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      decoration: BoxDecoration(color: isDark ? color.withOpacity(0.1) : bg, borderRadius: BorderRadius.circular(16), border: Border.all(color: color.withOpacity(0.2))),
+      child: Column(
+        children: [
+          Text(value, style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.w900, color: color)),
+          const SizedBox(height: 4),
+          Text(label.toUpperCase(), style: GoogleFonts.poppins(fontSize: 8, fontWeight: FontWeight.w800, color: color.withOpacity(0.8), letterSpacing: 0.5)),
+        ],
+      ),
+    );
+  }
 
-    Color hkColor = Colors.teal;
-    if (room.housekeepingStatus == 'dirty') hkColor = Colors.brown;
-    if (room.housekeepingStatus == 'inspected') hkColor = Colors.blue;
-
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(context, MaterialPageRoute(builder: (_) => PhysicalRoomDashboard(hotelId: widget.hotelId, room: room)));
-      },
+  Widget _detailRow(String label, String value, Color textColor, {bool isLast = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 16),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: theme.cardColor,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.04)),
-          boxShadow: [
-            if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 20, offset: const Offset(0, 8))
-          ]
-        ),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: isLast ? Colors.transparent : const Color(0xFFF1F5F9)))),
+        padding: const EdgeInsets.only(bottom: 12),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Container(
-              width: 64, height: 64,
-              decoration: BoxDecoration(
-                color: isDark ? Colors.grey[800] : Colors.grey[100], 
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: isDark ? Colors.white10 : Colors.transparent)
-              ),
-              child: Center(child: Text(room.roomNumber, style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color))),
-            ),
-            const SizedBox(width: 20),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      _statusPill(room.operationalStatus, opColor),
-                      const SizedBox(width: 8),
-                      _statusPill(room.housekeepingStatus, hkColor),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text("Floor ${room.floor} • ${room.building}", style: GoogleFonts.poppins(fontSize: 13, color: Colors.grey[500], fontWeight: FontWeight.w600)),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(color: isDark ? Colors.grey[800] : Colors.grey[50], shape: BoxShape.circle),
-              child: const Icon(Icons.chevron_right_rounded, color: Colors.grey)
-            )
+            Text(label, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w700, color: textColor)),
+            Text(value, style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
           ],
         ),
       ),
     );
   }
-
-  Widget _statusPill(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(10)),
-      child: Text(text.replaceAll('_', ' ').toUpperCase(), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5, color: color)),
-    );
-  }
 }
 
 // ============================================================================
-// 2.5 THE NEW PHYSICAL ROOM DASHBOARD (The "ROOM 104" View)
+// 2.5 THE NEW PHYSICAL ROOM DASHBOARD (Modern Detail View)
 // ============================================================================
 class PhysicalRoomDashboard extends StatefulWidget {
   final String hotelId;
@@ -601,65 +1200,92 @@ class PhysicalRoomDashboard extends StatefulWidget {
 }
 
 class _PhysicalRoomDashboardState extends State<PhysicalRoomDashboard> {
-  Future<void> _updateOpStatus(String status) async {
-    await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).update({'operationalStatus': status});
-  }
-
-  Future<void> _updateHousekeeping(String status) async {
-    await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).update({'housekeepingStatus': status});
-  }
-
-  Future<void> _blockMaintenanceDates() async {
-    final DateTimeRange? picked = await showDateRangePicker(
-      context: context,
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
-      builder: (context, child) {
-        return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.light(primary: const Color(0xFF1565C0)),
-          ),
-          child: child!,
-        );
-      },
+  Future<void> _updateField(String field, dynamic value) async {
+    await HotelApiService().updatePhysicalRoom(
+      physicalRoomId: widget.room.id,
+      hotelId: widget.hotelId,
+      updatePayload: {field: value},
     );
-    if (picked != null) {
-      await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).update({
-        'operationalStatus': 'maintenance',
-        'maintenanceStart': Timestamp.fromDate(picked.start),
-        'maintenanceEnd': Timestamp.fromDate(picked.end),
-      });
-    }
   }
 
-  Future<void> _clearMaintenance() async {
-    await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).update({
-      'operationalStatus': 'active',
-      'maintenanceStart': FieldValue.delete(),
-      'maintenanceEnd': FieldValue.delete(),
-    });
+  Future<void> _deletePhysicalRoom() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Theme.of(context).cardColor,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFFFFE4E6), borderRadius: BorderRadius.circular(12)),
+              child: const Icon(Icons.warning_rounded, color: Color(0xFFE11D48)),
+            ),
+            const SizedBox(width: 12),
+            Text("Delete Unit", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 20)),
+          ],
+        ),
+        content: Text("Are you sure you want to permanently delete Room ${widget.room.roomNumber}? This cannot be undone.", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w600, fontSize: 14)),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text("Cancel", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.bold)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFE11D48),
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))
+            ),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text("Delete Unit", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      try {
+        await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).delete();
+        if (mounted) Navigator.pop(context); // Go back to inventory screen
+      } catch (e) {
+        debugPrint("Delete error: $e");
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final textColor = theme.textTheme.bodyLarge?.color;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
+      backgroundColor: bgColor,
       appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
+        backgroundColor: bgColor,
         elevation: 0,
         iconTheme: IconThemeData(color: textColor),
         actions: [
+          IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(color: const Color(0xFFFFF1F2), shape: BoxShape.circle, border: Border.all(color: const Color(0xFFFFE4E6))),
+              child: const Icon(Icons.delete_outline_rounded, color: Color(0xFFE11D48), size: 20)
+            ),
+            onPressed: _deletePhysicalRoom,
+          ),
           Padding(
-            padding: const EdgeInsets.only(right: 8.0),
+            padding: const EdgeInsets.only(right: 12.0),
             child: IconButton(
               icon: Container(
                 padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: isDark ? Colors.grey[800] : Colors.grey[100], shape: BoxShape.circle),
-                child: const Icon(Icons.edit_rounded, color: Colors.grey, size: 20)
+                decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.white, shape: BoxShape.circle, border: Border.all(color: const Color(0xFFE2E8F0))),
+                child: const Icon(Icons.edit_rounded, color: Color(0xFF475569), size: 20)
               ),
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditPhysicalRoomScreen(hotelId: widget.hotelId, existingRoom: widget.room))),
             ),
@@ -669,7 +1295,7 @@ class _PhysicalRoomDashboardState extends State<PhysicalRoomDashboard> {
       body: StreamBuilder<DocumentSnapshot>(
         stream: FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('physicalRooms').doc(widget.room.id).snapshots(),
         builder: (context, snapshot) {
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
           final data = snapshot.data!.data() as Map<String, dynamic>;
           final opStatus = data['operationalStatus'] ?? 'active';
           final hkStatus = data['housekeepingStatus'] ?? 'clean';
@@ -680,69 +1306,78 @@ class _PhysicalRoomDashboardState extends State<PhysicalRoomDashboard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text("ROOM ${data['roomNumber']}", style: GoogleFonts.poppins(fontSize: 40, fontWeight: FontWeight.w900, color: textColor, height: 1.1)),
-                const SizedBox(height: 8),
-                Text(data['roomTypeName'] ?? 'Room Type', style: GoogleFonts.poppins(fontSize: 18, color: Colors.grey[500], fontWeight: FontWeight.bold)),
-                const SizedBox(height: 40),
-
-                // STATUS PANELS
+                // HEADER
                 Row(
                   children: [
-                    Expanded(
-                      child: _statusPanel("OPERATIONAL", opStatus.toUpperCase(), opStatus == 'active' ? Colors.green : Colors.red, isDark, theme),
+                    Container(
+                      width: 64, height: 64,
+                      decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(20), border: Border.all(color: const Color(0xFFDBEAFE))),
+                      child: Center(child: Text("#${data['roomNumber']}", style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: const Color(0xFF2563EB)))),
                     ),
                     const SizedBox(width: 16),
-                    Expanded(
-                      child: _statusPanel("HOUSEKEEPING", hkStatus.toUpperCase(), hkStatus == 'clean' ? Colors.teal : Colors.brown, isDark, theme),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text("Room ${data['roomNumber']}", style: GoogleFonts.poppins(fontSize: 28, fontWeight: FontWeight.w900, color: textColor, height: 1.1, letterSpacing: -0.5)),
+                        const SizedBox(height: 4),
+                        Text(data['roomTypeName'] ?? 'Room Type', style: GoogleFonts.poppins(fontSize: 14, color: const Color(0xFF64748B), fontWeight: FontWeight.w700)),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 40),
+                const SizedBox(height: 32),
+
+                // 4-GRID STATUS AREA
+                GridView.count(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  shrinkWrap: true,
+                  childAspectRatio: 1.6,
+                  physics: const NeverScrollableScrollPhysics(),
+                  children: [
+                    _gridPanel("Status", opStatus.replaceAll('_', ' ').toUpperCase(), opStatus == 'active' ? const Color(0xFF10B981) : const Color(0xFFE11D48), opStatus == 'active' ? const Color(0xFFD1FAE5) : const Color(0xFFFFE4E6), cardColor, isDark),
+                    _gridPanel("Housekeeping", hkStatus.toUpperCase(), ['clean', 'inspected'].contains(hkStatus) ? const Color(0xFF0D9488) : const Color(0xFFEA580C), ['clean', 'inspected'].contains(hkStatus) ? const Color(0xFFCCFBF1) : const Color(0xFFFFEDD5), cardColor, isDark),
+                    _gridPanel("Floor", data['floor']?.toString().isEmpty ?? true ? '—' : data['floor'], textColor, isDark ? Colors.white10 : const Color(0xFFF1F5F9), cardColor, isDark, isTextOnly: true),
+                    _gridPanel("Building/Wing", data['building']?.toString().isEmpty ?? true ? '—' : data['building'], textColor, isDark ? Colors.white10 : const Color(0xFFF1F5F9), cardColor, isDark, isTextOnly: true),
+                  ],
+                ),
+                const SizedBox(height: 32),
 
                 // CURRENT RESERVATION
-                Text("CURRENT RESERVATION", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.grey[400], letterSpacing: 1.5)),
-                const SizedBox(height: 16),
+                Text("CURRENT RESERVATION", style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.2)),
+                const SizedBox(height: 12),
                 StreamBuilder<QuerySnapshot>(
                   stream: FirebaseFirestore.instance.collection('bookings').where('physicalRoomId', isEqualTo: widget.room.id).where('status', whereIn: ['confirmed', 'checked-in']).snapshots(),
                   builder: (context, bkSnap) {
                     if (!bkSnap.hasData || bkSnap.data!.docs.isEmpty) {
                       return Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(color: theme.cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05))),
+                        width: double.infinity, padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
                         child: Row(
                           children: [
-                            Icon(Icons.event_available_rounded, color: Colors.grey[400], size: 28),
+                            const Icon(Icons.event_available_rounded, color: Color(0xFF94A3B8), size: 28),
                             const SizedBox(width: 16),
-                            Text("No Active Guest", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.grey[500])),
+                            Text("No Active Guest", style: GoogleFonts.poppins(fontWeight: FontWeight.w700, fontSize: 16, color: const Color(0xFF64748B))),
                           ],
                         ),
                       );
                     }
                     final bkData = bkSnap.data!.docs.first.data() as Map<String, dynamic>;
                     return Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1565C0).withOpacity(0.08), 
-                          borderRadius: BorderRadius.circular(24), 
-                          border: Border.all(color: const Color(0xFF1565C0).withOpacity(0.2))
-                        ),
+                        width: double.infinity, padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(24), border: Border.all(color: const Color(0xFFDBEAFE))),
                         child: Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: const BoxDecoration(color: Color(0xFF1565C0), shape: BoxShape.circle),
-                              child: const Icon(Icons.person_rounded, color: Colors.white, size: 28),
-                            ),
-                            const SizedBox(width: 20),
+                            Container(padding: const EdgeInsets.all(16), decoration: const BoxDecoration(color: Color(0xFF2563EB), shape: BoxShape.circle), child: const Icon(Icons.person_rounded, color: Colors.white, size: 24)),
+                            const SizedBox(width: 16),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(bkData['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 18, color: textColor)),
+                                  Text(bkData['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 18, color: const Color(0xFF0F172A))),
                                   const SizedBox(height: 4),
-                                  Text("${DateFormat('MMM dd').format((bkData['checkInDate'] as Timestamp).toDate())} → ${DateFormat('MMM dd').format((bkData['checkOutDate'] as Timestamp).toDate())}", style: GoogleFonts.poppins(color: const Color(0xFF1565C0), fontWeight: FontWeight.bold, fontSize: 14)),
+                                  Text("${DateFormat('MMM dd').format((bkData['checkInDate'] as Timestamp).toDate())} → ${DateFormat('MMM dd').format((bkData['checkOutDate'] as Timestamp).toDate())}", style: GoogleFonts.poppins(color: const Color(0xFF2563EB), fontWeight: FontWeight.w700, fontSize: 13)),
                                 ],
                               ),
                             ),
@@ -751,67 +1386,40 @@ class _PhysicalRoomDashboardState extends State<PhysicalRoomDashboard> {
                     );
                   }
                 ),
-                const SizedBox(height: 40),
+                const SizedBox(height: 32),
 
-                // MAINTENANCE CONTROLS
-                Text("MAINTENANCE CONTROLS", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.grey[400], letterSpacing: 1.5)),
-                const SizedBox(height: 16),
-                if (opStatus == 'maintenance' && data['maintenanceStart'] != null)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 16.0),
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(16)),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.warning_rounded, color: Colors.red),
-                        const SizedBox(width: 12),
-                        Expanded(child: Text("Blocked: ${DateFormat('MMM dd').format((data['maintenanceStart'] as Timestamp).toDate())} → ${DateFormat('MMM dd').format((data['maintenanceEnd'] as Timestamp).toDate())}", style: GoogleFonts.poppins(color: Colors.red, fontWeight: FontWeight.bold))),
-                      ],
-                    ),
-                  ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red, width: 2), padding: const EdgeInsets.symmetric(vertical: 20), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
-                        onPressed: _blockMaintenanceDates,
-                        icon: const Icon(Icons.build_rounded),
-                        label: Text("Block Dates", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(foregroundColor: Colors.green, side: const BorderSide(color: Colors.green, width: 2), padding: const EdgeInsets.symmetric(vertical: 20), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
-                        onPressed: _clearMaintenance,
-                        icon: const Icon(Icons.check_circle_outline_rounded),
-                        label: Text("Clear Maint.", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
-                      ),
-                    ),
-                  ],
+                // INTERNAL NOTES
+                Text("INTERNAL NOTES", style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.2)),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity, padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(24), border: Border.all(color: const Color(0xFFFEF3C7))),
+                  child: Text(data['notes']?.toString().isNotEmpty ?? false ? data['notes'] : 'No internal notes provided for this unit.', style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFF92400E), fontWeight: FontWeight.w500)),
                 ),
-                const SizedBox(height: 40),
+                const SizedBox(height: 32),
 
-                // HOUSEKEEPING CONTROLS
-                Text("HOUSEKEEPING CONTROLS", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.grey[400], letterSpacing: 1.5)),
-                const SizedBox(height: 16),
+                // QUICK ACTIONS
+                Text("QUICK ACTIONS", style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 1.2)),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white, elevation: 0, padding: const EdgeInsets.symmetric(vertical: 20), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
-                        onPressed: () => _updateHousekeeping('clean'),
-                        icon: const Icon(Icons.cleaning_services_rounded),
-                        label: Text("Mark Clean", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+                      child: _actionBtn(
+                        label: ['clean', 'inspected'].contains(hkStatus) ? "Mark as Dirty" : "Mark as Clean",
+                        isActive: ['clean', 'inspected'].contains(hkStatus),
+                        onTap: () => _updateField('housekeepingStatus', ['clean', 'inspected'].contains(hkStatus) ? 'dirty' : 'clean'),
+                        activeColor: const Color(0xFFEA580C), activeBg: const Color(0xFFFFEDD5),
+                        inactiveColor: const Color(0xFF0D9488), inactiveBg: const Color(0xFFCCFBF1)
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.brown, foregroundColor: Colors.white, elevation: 0, padding: const EdgeInsets.symmetric(vertical: 20), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
-                        onPressed: () => _updateHousekeeping('dirty'),
-                        icon: const Icon(Icons.delete_sweep_rounded),
-                        label: Text("Mark Dirty", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+                      child: _actionBtn(
+                        label: opStatus == 'active' ? "Set Out of Order" : "Set as Active",
+                        isActive: opStatus == 'active',
+                        onTap: () => _updateField('operationalStatus', opStatus == 'active' ? 'out_of_order' : 'active'),
+                        activeColor: const Color(0xFFE11D48), activeBg: const Color(0xFFFFE4E6),
+                        inactiveColor: const Color(0xFF10B981), inactiveBg: const Color(0xFFD1FAE5)
                       ),
                     ),
                   ],
@@ -825,40 +1433,40 @@ class _PhysicalRoomDashboardState extends State<PhysicalRoomDashboard> {
     );
   }
 
-  Widget _statusPanel(String label, String value, Color color, bool isDark, ThemeData theme) {
+  Widget _gridPanel(String label, String value, Color color, Color bg, Color cardColor, bool isDark, {bool isTextOnly = false}) {
     return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.04)),
-        boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 15, offset: const Offset(0, 5))]
-      ),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(20), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(label, style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey[500], letterSpacing: 0.5)),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(color: color.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle, size: 10, color: color),
-                const SizedBox(width: 8),
-                Text(value.replaceAll('_', ' '), style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w900, color: color)),
-              ],
-            ),
-          )
+          Text(label.toUpperCase(), style: GoogleFonts.poppins(fontSize: 9, fontWeight: FontWeight.w900, color: const Color(0xFF94A3B8), letterSpacing: 0.5)),
+          const SizedBox(height: 8),
+          isTextOnly 
+            ? Text(value, style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w900, color: color))
+            : Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4), decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)), child: Text(value, style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w900, color: color))),
         ],
+      ),
+    );
+  }
+
+  Widget _actionBtn({required String label, required bool isActive, required VoidCallback onTap, required Color activeColor, required Color activeBg, required Color inactiveColor, required Color inactiveBg}) {
+    final color = isActive ? activeColor : inactiveColor;
+    final bg = isActive ? activeBg : inactiveBg;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(16), border: Border.all(color: color.withOpacity(0.3))),
+        child: Center(child: Text(label, style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w900, color: color))),
       ),
     );
   }
 }
 
 // ============================================================================
-// 3. SMART CALENDAR POPUP MODAL (Interactive PMS Engine)
+// 3. SMART CALENDAR POPUP MODAL (Modern Calendar & UI)
 // ============================================================================
 class RoomAvailabilityDialog extends StatefulWidget {
   final String hotelId;
@@ -924,22 +1532,23 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.90,
       decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
+          color: bgColor,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(36))),
       child: Column(
         children: [
           const SizedBox(height: 16),
           Container(
-              width: 60,
-              height: 6,
-              decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
+              width: 60, height: 6,
+              decoration: BoxDecoration(color: isDark ? Colors.white24 : const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(10))),
           const SizedBox(height: 24),
-          Text("Inventory Master Calendar",
-              style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+          Text("Inventory Master Calendar", style: GoogleFonts.poppins(fontSize: 22, fontWeight: FontWeight.w900, color: textColor, letterSpacing: -0.5)),
           
           // LEGEND
           Padding(
@@ -947,20 +1556,17 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
               decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
-                boxShadow: [
-                  if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 15, offset: const Offset(0, 5))
-                ]
+                color: cardColor, borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                boxShadow: [if (!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _legendItem(Colors.green, "Empty"),
-                  _legendItem(Colors.amber, "Partial"),
-                  _legendItem(Colors.red, "Sold Out"),
-                  _legendItem(Colors.grey, "Maint."),
+                  _legendItem(const Color(0xFF10B981), "Available"),
+                  _legendItem(const Color(0xFFF59E0B), "Limited"),
+                  _legendItem(const Color(0xFFE11D48), "Sold Out"),
+                  _legendItem(const Color(0xFF64748B), "Maint."),
                 ],
               ),
             ),
@@ -969,34 +1575,26 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
               stream: FirebaseFirestore.instance
-                  .collection('hotels')
-                  .doc(widget.hotelId)
-                  .collection('physicalRooms')
-                  .where('roomTypeId', isEqualTo: widget.roomTypeId)
+                  .collection('hotels').doc(widget.hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: widget.roomTypeId)
                   .snapshots(),
               builder: (context, physicalRoomsSnap) {
                 if (physicalRoomsSnap.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator(color: Color(0xFF1565C0)));
+                  return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
                 }
 
                 final physicalRooms = physicalRoomsSnap.data?.docs ?? [];
-                // Base capacity is the total number of physical rooms mapped (fallback to static number if 0)
                 final int baseCapacity = physicalRooms.isNotEmpty ? physicalRooms.length : (widget.roomData['numberOfRooms'] ?? 1);
 
                 return StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('bookings')
-                      .where('roomId', isEqualTo: widget.roomTypeId) 
-                      .where('status', whereIn: ['pending', 'confirmed', 'checked-in']).snapshots(),
+                  stream: FirebaseFirestore.instance.collection('bookings').where('roomId', isEqualTo: widget.roomTypeId).where('status', whereIn: ['pending', 'confirmed', 'checked-in']).snapshots(),
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(child: CircularProgressIndicator(color: Color(0xFF1565C0)));
+                      return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
                     }
 
                     final bookings = snapshot.data?.docs ?? [];
                     final today = DateTime.now();
 
-                    // PRE-COMPUTE BOOKINGS
                     final Map<DateTime, QueryDocumentSnapshot> precomputedBookings = {};
                     for (var doc in bookings) {
                       final data = doc.data() as Map<String, dynamic>;
@@ -1016,74 +1614,56 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
                       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 7,
-                        mainAxisSpacing: 16,
-                        crossAxisSpacing: 16,
-                        childAspectRatio: 0.8
+                        crossAxisCount: 7, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8
                       ),
                       itemCount: 42, // 6 Weeks
                       itemBuilder: (context, index) {
                         final date = today.add(Duration(days: index));
                         final normalizedDate = DateTime(date.year, date.month, date.day);
 
-                        // DYNAMIC CAPACITY MATH
                         int roomsInMaintenanceToday = 0;
                         for (var pr in physicalRooms) {
                           final prData = pr.data() as Map<String, dynamic>;
-                          if (prData['operationalStatus'] == 'maintenance' && prData['maintenanceStart'] != null && prData['maintenanceEnd'] != null) {
-                            final start = (prData['maintenanceStart'] as Timestamp).toDate();
-                            final end = (prData['maintenanceEnd'] as Timestamp).toDate();
-                            final mStart = DateTime(start.year, start.month, start.day);
-                            final mEnd = DateTime(end.year, end.month, end.day);
-                            
-                            // Check if this specific day falls inside the maintenance window
-                            if ((normalizedDate.isAtSameMomentAs(mStart) || normalizedDate.isAfter(mStart)) &&
-                                (normalizedDate.isAtSameMomentAs(mEnd) || normalizedDate.isBefore(mEnd))) {
-                              roomsInMaintenanceToday++;
-                            }
-                          }
+                          if (prData['operationalStatus'] != 'active') roomsInMaintenanceToday++;
                         }
 
-                        // Subtract broken rooms from the sellable inventory
                         final int trueCapacity = baseCapacity - roomsInMaintenanceToday;
-                        
-                        final Map<String, int> dailyBookings = Map<String, int>.from(widget.roomData['dailyBookings'] ?? {});
-                        final dateKey = "${normalizedDate.year}-${normalizedDate.month.toString().padLeft(2, '0')}-${normalizedDate.day.toString().padLeft(2, '0')}";
-                        final int bookedCount = dailyBookings[dateKey] ?? 0;
-
-                        Color color = Colors.green; 
-                        if (trueCapacity <= 0) {
-                          color = Colors.grey; // All rooms are physically broken/blocked today
-                        } else if (bookedCount >= trueCapacity) {
-                          color = Colors.red; // Reached true maximum capacity
-                        } else if (bookedCount > 0) {
-                          color = Colors.amber; // Partially booked
+                        int bookedCount = 0;
+                        for(var b in bookings) {
+                           final data = b.data() as Map<String, dynamic>;
+                           final cIn = (data['checkInDate'] as Timestamp?)?.toDate();
+                           final cOut = (data['checkOutDate'] as Timestamp?)?.toDate();
+                           if(cIn != null && cOut != null && (normalizedDate.isAtSameMomentAs(cIn) || normalizedDate.isAfter(cIn)) && normalizedDate.isBefore(cOut)) {
+                             bookedCount++;
+                           }
                         }
+
+                        Color color = const Color(0xFF10B981); 
+                        if (trueCapacity <= 0) { color = const Color(0xFF64748B); } 
+                        else if (bookedCount >= trueCapacity) { color = const Color(0xFFE11D48); } 
+                        else if (bookedCount > 0) { color = const Color(0xFFF59E0B); }
 
                         final existingBooking = precomputedBookings[normalizedDate];
                         final isSelected = _selectedDate != null && _selectedDate!.day == date.day && _selectedDate!.month == date.month;
 
                         return GestureDetector(
                           onTap: () {
-                             if (trueCapacity <= 0 && existingBooking == null) return; // Stop user from clicking grey dates if no booking exists
+                             if (trueCapacity <= 0 && existingBooking == null) return;
                              _handleDateTap(date, existingBooking);
                           },
                           child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 250),
-                            curve: Curves.easeOutCubic,
+                            duration: const Duration(milliseconds: 200),
                             decoration: BoxDecoration(
-                              color: isSelected ? color : color.withOpacity(0.15),
-                              border: Border.all(color: color, width: isSelected ? 3 : 1),
+                              color: isSelected ? color : (isDark ? color.withOpacity(0.15) : Colors.white),
+                              border: Border.all(color: isSelected ? color : color.withOpacity(0.3), width: isSelected ? 2 : 1),
                               borderRadius: BorderRadius.circular(16),
-                              boxShadow: [if(isSelected) BoxShadow(color: color.withOpacity(0.5), blurRadius: 12, offset: const Offset(0, 4))]
+                              boxShadow: [if(isSelected) BoxShadow(color: color.withOpacity(0.4), blurRadius: 10, offset: const Offset(0, 4))]
                             ),
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Text(DateFormat('MMM').format(date),
-                                    style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.w600, color: isSelected ? Colors.white : color)),
-                                Text(DateFormat('dd').format(date),
-                                    style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
+                                Text(DateFormat('EEE').format(date).toUpperCase(), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
+                                Text(DateFormat('dd').format(date), style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
                               ],
                             ),
                           ),
@@ -1100,24 +1680,23 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
           Container(
             padding: const EdgeInsets.all(32),
             decoration: BoxDecoration(
-              color: theme.cardColor, 
+              color: cardColor, 
               borderRadius: const BorderRadius.vertical(top: Radius.circular(36)), 
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 24, offset: const Offset(0, -8))]
+              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 24, offset: const Offset(0, -10))]
             ),
             child: SafeArea(
               child: SizedBox(
-                width: double.infinity,
-                height: 64,
+                width: double.infinity, height: 64,
                 child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                      backgroundColor: _selectedDate == null ? (isDark ? Colors.grey[800] : Colors.grey[200]) : const Color(0xFF1565C0),
-                      foregroundColor: _selectedDate == null ? Colors.grey : Colors.white,
+                      backgroundColor: _selectedDate == null ? (isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)) : const Color(0xFF2563EB),
+                      foregroundColor: _selectedDate == null ? const Color(0xFF94A3B8) : Colors.white,
                       elevation: _selectedDate == null ? 0 : 8,
-                      shadowColor: const Color(0xFF1565C0).withOpacity(0.5),
+                      shadowColor: const Color(0xFF2563EB).withOpacity(0.4),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
                   onPressed: _selectedDate == null ? null : _openManualBookingForm,
                   child: Text(
-                      _selectedDate == null ? "Select a Green Date to Reserve" : "RESERVE FOR ${DateFormat('MMM dd').format(_selectedDate!).toUpperCase()}",
+                      _selectedDate == null ? "Select a Green Date" : "BOOK FOR ${DateFormat('MMM dd').format(_selectedDate!).toUpperCase()}",
                       style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
                 ),
               ),
@@ -1131,13 +1710,9 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
   Widget _legendItem(Color color, String text) {
     return Row(
       children: [
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(color: color.withOpacity(0.2), shape: BoxShape.circle),
-          child: Icon(Icons.circle, color: color, size: 12),
-        ),
+        Container(padding: const EdgeInsets.all(4), decoration: BoxDecoration(color: color.withOpacity(0.2), shape: BoxShape.circle), child: Icon(Icons.circle, color: color, size: 10)),
         const SizedBox(width: 8),
-        Text(text, style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey[600])),
+        Text(text, style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w800, color: const Color(0xFF64748B))),
       ],
     );
   }
@@ -1194,9 +1769,8 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
       final pricePerNight = (widget.roomData['pricePerNight'] as num?)?.toDouble() ?? 0.0;
       final totalAmount = pricePerNight * nights;
 
-      // Construct a new Booking using the shared models
       final newBooking = Booking(
-        id: '', // Service handles generation
+        id: '',
         hotelId: widget.hotelId,
         hotelName: widget.roomData['hotelName'] ?? 'Hotel',
         roomId: widget.roomTypeId,
@@ -1215,7 +1789,6 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
         userId: 'admin_manual', 
       );
 
-      // Trigger the secure transaction via the exact method requested
       final result = await BookingService.processBooking(
         hotelId: widget.hotelId,
         roomId: widget.roomTypeId,
@@ -1225,19 +1798,10 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
 
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(result.isSuccess ? "Manual Booking Confirmed & Secured!" : result.message), 
-              backgroundColor: result.isSuccess ? Colors.green : Colors.red, 
-              behavior: SnackBarBehavior.floating),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.isSuccess ? "Confirmed & Secured!" : result.message), backgroundColor: result.isSuccess ? const Color(0xFF10B981) : const Color(0xFFE11D48)));
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Error: ${e.toString().replaceAll('Exception: ', '')}"), backgroundColor: Colors.red, behavior: SnackBarBehavior.floating),
-        );
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Error: $e"), backgroundColor: const Color(0xFFE11D48)));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -1247,21 +1811,20 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.9,
-      decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(36))),
+      decoration: BoxDecoration(color: bgColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(36))),
       child: Form(
         key: _formKey,
         child: Column(
           children: [
             const SizedBox(height: 16),
-            Container(width: 60, height: 6, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
+            Container(width: 60, height: 6, decoration: BoxDecoration(color: isDark ? Colors.white24 : const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(10))),
             const SizedBox(height: 24),
-            Text("Create Manual Reservation",
-                style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+            Text("Manual Reservation", style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, color: isDark ? Colors.white : const Color(0xFF0F172A))),
             
             Expanded(
               child: SingleChildScrollView(
@@ -1271,26 +1834,18 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
                   children: [
                     Container(
                       padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                          color: const Color(0xFF1565C0).withOpacity(0.08),
-                          border: Border.all(color: const Color(0xFF1565C0).withOpacity(0.2)),
-                          borderRadius: BorderRadius.circular(24)),
+                      decoration: BoxDecoration(color: const Color(0xFFEFF6FF), border: Border.all(color: const Color(0xFFDBEAFE)), borderRadius: BorderRadius.circular(24)),
                       child: Row(
                         children: [
-                          Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: const BoxDecoration(color: Color(0xFF1565C0), shape: BoxShape.circle),
-                            child: const Icon(Icons.event_available_rounded, color: Colors.white, size: 28)
-                          ),
+                          Container(padding: const EdgeInsets.all(16), decoration: const BoxDecoration(color: Color(0xFF2563EB), shape: BoxShape.circle), child: const Icon(Icons.event_available_rounded, color: Colors.white, size: 28)),
                           const SizedBox(width: 20),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text("Selected Check-In", style: GoogleFonts.poppins(color: Colors.blue[800], fontSize: 13, fontWeight: FontWeight.bold)),
+                                Text("Check-In Date", style: GoogleFonts.poppins(color: const Color(0xFF1E40AF), fontSize: 13, fontWeight: FontWeight.bold)),
                                 const SizedBox(height: 4),
-                                Text(DateFormat('EEEE, MMM dd, yyyy').format(widget.checkInDate),
-                                    style: GoogleFonts.poppins(color: const Color(0xFF1565C0), fontSize: 18, fontWeight: FontWeight.w900)),
+                                Text(DateFormat('EEEE, MMM dd, yyyy').format(widget.checkInDate), style: GoogleFonts.poppins(color: const Color(0xFF2563EB), fontSize: 16, fontWeight: FontWeight.w900)),
                               ],
                             ),
                           ),
@@ -1298,75 +1853,28 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
                       ),
                     ),
                     const SizedBox(height: 40),
-                    _buildModernTextField(
-                      controller: _nameCtrl,
-                      label: "Guest Full Name *",
-                      icon: Icons.person_rounded,
-                      theme: theme,
-                      isDark: isDark,
-                      validator: (v) => v!.isEmpty ? "Required" : null,
-                    ),
+                    _buildModernTextField(controller: _nameCtrl, label: "Guest Full Name *", icon: Icons.person_rounded, theme: theme, isDark: isDark, validator: (v) => v!.isEmpty ? "Required" : null),
                     const SizedBox(height: 24),
-                    _buildModernTextField(
-                      controller: _phoneCtrl,
-                      label: "Guest Phone Number *",
-                      icon: Icons.phone_rounded,
-                      theme: theme,
-                      isDark: isDark,
-                      keyboardType: TextInputType.phone,
-                      validator: (v) => v!.isEmpty ? "Required" : null,
-                    ),
+                    _buildModernTextField(controller: _phoneCtrl, label: "Guest Phone *", icon: Icons.phone_rounded, theme: theme, isDark: isDark, keyboardType: TextInputType.phone, validator: (v) => v!.isEmpty ? "Required" : null),
                     const SizedBox(height: 24),
                     Row(
                       children: [
-                        Expanded(
-                          child: _buildModernTextField(
-                            controller: _adultsCtrl,
-                            label: "Adults *",
-                            icon: Icons.person,
-                            theme: theme,
-                            isDark: isDark,
-                            keyboardType: TextInputType.number,
-                          ),
-                        ),
+                        Expanded(child: _buildModernTextField(controller: _adultsCtrl, label: "Adults *", icon: Icons.person, theme: theme, isDark: isDark, keyboardType: TextInputType.number)),
                         const SizedBox(width: 16),
-                        Expanded(
-                          child: _buildModernTextField(
-                            controller: _childrenCtrl,
-                            label: "Children",
-                            icon: Icons.child_care,
-                            theme: theme,
-                            isDark: isDark,
-                            keyboardType: TextInputType.number,
-                          ),
-                        ),
+                        Expanded(child: _buildModernTextField(controller: _childrenCtrl, label: "Children", icon: Icons.child_care, theme: theme, isDark: isDark, keyboardType: TextInputType.number)),
                       ],
                     ),
                     const SizedBox(height: 24),
-                    _buildModernTextField(
-                      controller: _nightsCtrl,
-                      label: "Number of Nights *",
-                      icon: Icons.nightlight_round,
-                      theme: theme,
-                      isDark: isDark,
-                      keyboardType: TextInputType.number,
-                      validator: (v) => v!.isEmpty ? "Required" : null,
-                    ),
+                    _buildModernTextField(controller: _nightsCtrl, label: "Nights *", icon: Icons.nightlight_round, theme: theme, isDark: isDark, keyboardType: TextInputType.number, validator: (v) => v!.isEmpty ? "Required" : null),
                     const SizedBox(height: 40),
                     
                     Container(
-                      decoration: BoxDecoration(
-                        color: theme.cardColor,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
-                        boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]
-                      ),
+                      decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
                       child: SwitchListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                        title: Text("Payment Received", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: theme.textTheme.bodyLarge?.color)),
-                        subtitle: Text("Toggle ON if guest paid by Cash/Bank.", style: GoogleFonts.poppins(fontSize: 13, color: Colors.grey)),
-                        value: _isPaid,
-                        activeColor: Colors.green,
+                        title: Text("Payment Received", style: GoogleFonts.poppins(fontWeight: FontWeight.w800, fontSize: 16, color: isDark ? Colors.white : const Color(0xFF0F172A))),
+                        subtitle: Text("Toggle ON if guest paid.", style: GoogleFonts.poppins(fontSize: 12, color: const Color(0xFF64748B), fontWeight: FontWeight.w600)),
+                        value: _isPaid, activeColor: const Color(0xFF10B981),
                         onChanged: (val) => setState(() => _isPaid = val),
                       ),
                     ),
@@ -1375,28 +1883,16 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
               ),
             ),
             
-            // Bottom Action
             Container(
               padding: const EdgeInsets.all(32),
-              decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
-                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 24, offset: const Offset(0, -8))]
-              ),
+              decoration: BoxDecoration(color: cardColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(36)), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 24, offset: const Offset(0, -8))]),
               child: SafeArea(
                 child: SizedBox(
-                  width: double.infinity,
-                  height: 64,
+                  width: double.infinity, height: 64,
                   child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF1565C0),
-                        elevation: 8,
-                        shadowColor: const Color(0xFF1565C0).withOpacity(0.4),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
+                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB), elevation: 8, shadowColor: const Color(0xFF2563EB).withOpacity(0.4), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
                     onPressed: _isLoading ? null : _submitBookingWithSafety,
-                    child: _isLoading
-                        ? const CircularProgressIndicator(color: Colors.white)
-                        : Text("CONFIRM & SECURE INVENTORY", style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+                    child: _isLoading ? const CircularProgressIndicator(color: Colors.white) : Text("CONFIRM ASSIGNMENT", style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
                   ),
                 ),
               ),
@@ -1407,29 +1903,18 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
     );
   }
 
-  Widget _buildModernTextField({
-    required TextEditingController controller,
-    required String label,
-    required IconData icon,
-    required ThemeData theme,
-    required bool isDark,
-    TextInputType? keyboardType,
-    String? Function(String?)? validator,
-  }) {
+  Widget _buildModernTextField({required TextEditingController controller, required String label, required IconData icon, required ThemeData theme, required bool isDark, TextInputType? keyboardType, String? Function(String?)? validator}) {
     return TextFormField(
-      controller: controller,
-      keyboardType: keyboardType,
-      style: GoogleFonts.poppins(color: theme.textTheme.bodyLarge?.color, fontWeight: FontWeight.w600),
+      controller: controller, keyboardType: keyboardType,
+      style: GoogleFonts.poppins(color: isDark ? Colors.white : const Color(0xFF0F172A), fontWeight: FontWeight.w700),
       decoration: InputDecoration(
-          labelText: label,
-          labelStyle: GoogleFonts.poppins(color: Colors.grey[500]),
-          prefixIcon: Icon(icon, color: const Color(0xFF1565C0)),
-          filled: true,
-          fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide(color: Colors.transparent)),
-          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: const BorderSide(color: Color(0xFF1565C0), width: 2)),
-          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: const BorderSide(color: Colors.red)),
-          focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: const BorderSide(color: Colors.red, width: 2)),
+          labelText: label, labelStyle: GoogleFonts.poppins(color: const Color(0xFF94A3B8), fontWeight: FontWeight.w600),
+          prefixIcon: Icon(icon, color: const Color(0xFF64748B)),
+          filled: true, fillColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF2563EB), width: 2)),
+          errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFFE11D48))),
+          focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFFE11D48), width: 2)),
           contentPadding: const EdgeInsets.symmetric(vertical: 20, horizontal: 20)),
       validator: validator,
     );
@@ -1444,40 +1929,26 @@ class ExistingBookingManager extends StatelessWidget {
   final String roomTypeId;
   final String hotelId;
 
-  const ExistingBookingManager(
-      {super.key,
-      required this.bookingDoc,
-      required this.roomTypeId,
-      required this.hotelId});
+  const ExistingBookingManager({super.key, required this.bookingDoc, required this.roomTypeId, required this.hotelId});
 
   Future<void> _updateStatus(BuildContext context, String newStatus, {bool markDirty = false}) async {
     try {
       if (newStatus == 'cancelled') {
-        // Run atomic cancellation to refund inventory via the Booking Service
-        final result = await BookingService.cancelBooking(bookingId: bookingDoc.id);
-        if (result.isSuccess && context.mounted) {
-           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.message), backgroundColor: Colors.green));
+        final response = await HotelApiService().cancelBooking(bookingDoc.id, hotelId);
+        if (response.isSuccess && context.mounted) {
+           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response.message), backgroundColor: const Color(0xFF10B981)));
            Navigator.pop(context);
         }
         return;
       }
 
-      await FirebaseFirestore.instance
-          .collection('bookings')
-          .doc(bookingDoc.id)
-          .update({'status': newStatus});
+      await HotelApiService().updateBooking(bookingId: bookingDoc.id, hotelId: hotelId, updatePayload: {'status': newStatus});
 
-      // Update physical room status to dirty if physical room is assigned
       final data = bookingDoc.data() as Map<String, dynamic>;
       final physicalRoomId = data['physicalRoomId'];
 
       if (markDirty && physicalRoomId != null) {
-        await FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(hotelId)
-            .collection('physicalRooms')
-            .doc(physicalRoomId)
-            .update({'housekeepingStatus': 'dirty'});
+        await HotelApiService().updatePhysicalRoom(physicalRoomId: physicalRoomId, hotelId: hotelId, updatePayload: {'housekeepingStatus': 'dirty'});
       }
 
       if (context.mounted) Navigator.pop(context);
@@ -1491,60 +1962,46 @@ class ExistingBookingManager extends StatelessWidget {
     final data = bookingDoc.data() as Map<String, dynamic>;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
-    final checkIn = data['checkInDate'] != null
-        ? DateFormat('MMM dd, yyyy').format((data['checkInDate'] as Timestamp).toDate())
-        : 'N/A';
-    final checkOut = data['checkOutDate'] != null
-        ? DateFormat('MMM dd, yyyy').format((data['checkOutDate'] as Timestamp).toDate())
-        : 'N/A';
+    final checkIn = data['checkInDate'] != null ? DateFormat('MMM dd, yyyy').format((data['checkInDate'] as Timestamp).toDate()) : 'N/A';
+    final checkOut = data['checkOutDate'] != null ? DateFormat('MMM dd, yyyy').format((data['checkOutDate'] as Timestamp).toDate()) : 'N/A';
     final status = data['status'] ?? 'pending';
 
     return Container(
       padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(36))),
+      decoration: BoxDecoration(color: bgColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(36))),
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(width: 60, height: 6, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
-            ),
+            Center(child: Container(width: 60, height: 6, decoration: BoxDecoration(color: isDark ? Colors.white24 : const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(10)))),
             const SizedBox(height: 32),
-            Text("Manage Guest Booking", style: GoogleFonts.poppins(fontSize: 26, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+            Text("Manage Booking", style: GoogleFonts.poppins(fontSize: 26, fontWeight: FontWeight.w900, color: textColor)),
             const SizedBox(height: 24),
             
             // Profile Card
             Container(
               padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
-                boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 15, offset: const Offset(0, 5))]
-              ),
+              decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0)), boxShadow: [if(!isDark) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 10, offset: const Offset(0, 4))]),
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(color: const Color(0xFF1565C0).withOpacity(0.15), shape: BoxShape.circle),
-                    child: const Icon(Icons.person_rounded, color: Color(0xFF1565C0), size: 32)
-                  ),
+                  Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: const Color(0xFF2563EB).withOpacity(0.1), shape: BoxShape.circle), child: const Icon(Icons.person_rounded, color: Color(0xFF2563EB), size: 32)),
                   const SizedBox(width: 20),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(data['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
+                        Text(data['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
                         const SizedBox(height: 4),
-                        Text(data['guestPhone'] ?? 'No Phone', style: GoogleFonts.poppins(color: Colors.grey[500], fontWeight: FontWeight.w600)),
+                        Text(data['guestPhone'] ?? 'No Phone', style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w700, fontSize: 13)),
                       ],
                     ),
                   ),
-                  Text("\$${data['totalAmount'] ?? '0'}", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, color: Colors.green, fontSize: 26)),
+                  Text("\$${data['totalAmount'] ?? '0'}", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, color: const Color(0xFF10B981), fontSize: 24)),
                 ],
               ),
             ),
@@ -1553,41 +2010,27 @@ class ExistingBookingManager extends StatelessWidget {
             // Info Section
             Container(
               padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: theme.cardColor,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05)),
-              ),
+              decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(24), border: Border.all(color: isDark ? Colors.white10 : const Color(0xFFE2E8F0))),
               child: Column(
                 children: [
-                  _infoRow("Check-In", checkIn, Icons.login_rounded, Colors.green, theme),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 20),
-                    child: Divider(color: isDark ? Colors.white10 : Colors.grey[200]),
-                  ),
-                  _infoRow("Check-Out", checkOut, Icons.logout_rounded, Colors.red, theme),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 20),
-                    child: Divider(color: isDark ? Colors.white10 : Colors.grey[200]),
-                  ),
+                  _infoRow("Check-In", checkIn, Icons.login_rounded, const Color(0xFF10B981), textColor),
+                  Padding(padding: const EdgeInsets.symmetric(vertical: 20), child: Divider(color: isDark ? Colors.white10 : const Color(0xFFF1F5F9))),
+                  _infoRow("Check-Out", checkOut, Icons.logout_rounded, const Color(0xFFE11D48), textColor),
+                  Padding(padding: const EdgeInsets.symmetric(vertical: 20), child: Divider(color: isDark ? Colors.white10 : const Color(0xFFF1F5F9))),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Row(
                         children: [
-                          Icon(Icons.info_outline_rounded, color: Colors.grey[400], size: 24),
+                          const Icon(Icons.info_outline_rounded, color: Color(0xFF94A3B8), size: 24),
                           const SizedBox(width: 12),
-                          Text("Status", style: GoogleFonts.poppins(color: Colors.grey[500], fontWeight: FontWeight.w600, fontSize: 16)),
+                          Text("Status", style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w700, fontSize: 14)),
                         ],
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: (status == 'confirmed' || status == 'checked-in' ? Colors.blue : Colors.amber).withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(12)
-                        ),
-                        child: Text(status.toUpperCase(),
-                            style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 13, color: status == 'confirmed' || status == 'checked-in' ? Colors.blue : Colors.amber)),
+                        decoration: BoxDecoration(color: (status == 'confirmed' || status == 'checked-in' ? const Color(0xFF2563EB) : const Color(0xFFF59E0B)).withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
+                        child: Text(status.toUpperCase(), style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 11, color: status == 'confirmed' || status == 'checked-in' ? const Color(0xFF2563EB) : const Color(0xFFF59E0B))),
                       ),
                     ],
                   ),
@@ -1596,57 +2039,43 @@ class ExistingBookingManager extends StatelessWidget {
             ),
             const SizedBox(height: 24),
 
-            // --- NEW: PHYSICAL ROOM ASSIGNMENT ---
             if (status == 'confirmed' || status == 'checked-in')
               Container(
                 padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1565C0).withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFF1565C0).withOpacity(0.2)),
-                ),
+                decoration: BoxDecoration(color: const Color(0xFFEFF6FF), borderRadius: BorderRadius.circular(24), border: Border.all(color: const Color(0xFFDBEAFE))),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text("Room Assignment", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 16, color: theme.textTheme.bodyLarge?.color)),
+                    Text("Room Assignment", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 14, color: const Color(0xFF1E40AF))),
                     const SizedBox(height: 12),
                     StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance
-                          .collection('hotels')
-                          .doc(hotelId)
-                          .collection('physicalRooms')
-                          .where('roomTypeId', isEqualTo: roomTypeId)
-                          .where('operationalStatus', isEqualTo: 'active') // Filters out maintenance/out of order
-                          .snapshots(),
+                      stream: FirebaseFirestore.instance.collection('hotels').doc(hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: roomTypeId).where('operationalStatus', isEqualTo: 'active').snapshots(),
                       builder: (context, prSnap) {
                         if (prSnap.connectionState == ConnectionState.waiting) return const SizedBox(height: 50, child: Center(child: CircularProgressIndicator()));
                         final rooms = prSnap.data?.docs ?? [];
-                        
-                        // CRASH FIX: Ensure empty strings become null
                         final currentRoomId = data['physicalRoomId'];
                         final safeRoomId = (currentRoomId != null && currentRoomId.toString().isNotEmpty) ? currentRoomId : null;
 
-                        return DropdownButtonFormField<String>(
-                          value: safeRoomId,
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: theme.cardColor,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        return Container(
+                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFBFDBFE))),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              value: safeRoomId, isExpanded: true,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              hint: Text("Assign a physical room", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
+                              icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF2563EB)),
+                              items: rooms.map((r) {
+                                final rData = r.data() as Map<String, dynamic>;
+                                return DropdownMenuItem<String>(
+                                  value: r.id,
+                                  child: Text("Room ${rData['roomNumber']} - ${rData['housekeepingStatus'].toString().toUpperCase()}", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF0F172A))),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                if (val != null) HotelApiService().updateBooking(bookingId: bookingDoc.id, hotelId: hotelId, updatePayload: {'physicalRoomId': val});
+                              },
+                            ),
                           ),
-                          hint: Text("Assign a physical room", style: GoogleFonts.poppins(fontSize: 14)),
-                          items: rooms.map((r) {
-                            final rData = r.data() as Map<String, dynamic>;
-                            return DropdownMenuItem<String>(
-                              value: r.id,
-                              child: Text("Room ${rData['roomNumber']} - ${rData['housekeepingStatus']}", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.bold)),
-                            );
-                          }).toList(),
-                          onChanged: (val) {
-                            if (val != null) {
-                              FirebaseFirestore.instance.collection('bookings').doc(bookingDoc.id).update({'physicalRoomId': val});
-                            }
-                          },
                         );
                       }
                     ),
@@ -1658,45 +2087,32 @@ class ExistingBookingManager extends StatelessWidget {
             // Actions
             if (status == 'pending' || status == 'confirmed')
               SizedBox(
-                width: double.infinity,
-                height: 64,
+                width: double.infinity, height: 60,
                 child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1565C0),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
                   onPressed: () => _updateStatus(context, 'checked-in'),
-                  icon: const Icon(Icons.check_circle_outline_rounded, color: Colors.white),
-                  label: Text("MARK AS CHECKED-IN", style: GoogleFonts.poppins(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                  icon: const Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 20),
+                  label: Text("MARK CHECKED-IN", style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
                 ),
               ),
             if (status == 'checked-in')
               SizedBox(
-                width: double.infinity,
-                height: 64,
+                width: double.infinity, height: 60,
                 child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF10B981), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
                   onPressed: () => _updateStatus(context, 'completed', markDirty: true),
-                  icon: const Icon(Icons.done_all_rounded, color: Colors.white),
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text("CHECK-OUT GUEST & MARK ROOM DIRTY", style: GoogleFonts.poppins(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold))
-                  ),
+                  icon: const Icon(Icons.done_all_rounded, color: Colors.white, size: 20),
+                  label: FittedBox(fit: BoxFit.scaleDown, child: Text("CHECK-OUT GUEST", style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900, letterSpacing: 0.5))),
                 ),
               ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             SizedBox(
-              width: double.infinity,
-              height: 64,
+              width: double.infinity, height: 60,
               child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.red,
-                    side: BorderSide(color: Colors.red.withOpacity(0.5), width: 2),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24))),
+                style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFE11D48), side: BorderSide(color: const Color(0xFFE11D48).withOpacity(0.5), width: 2), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
                 onPressed: () => _updateStatus(context, 'cancelled'),
-                icon: const Icon(Icons.cancel_outlined),
-                label: Text("CANCEL BOOKING", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold)),
+                icon: const Icon(Icons.cancel_outlined, size: 20),
+                label: Text("CANCEL BOOKING", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
               ),
             ),
             const SizedBox(height: 24),
@@ -1706,18 +2122,18 @@ class ExistingBookingManager extends StatelessWidget {
     );
   }
 
-  Widget _infoRow(String label, String value, IconData icon, Color iconColor, ThemeData theme) {
+  Widget _infoRow(String label, String value, IconData icon, Color iconColor, Color textColor) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Row(
           children: [
-            Icon(icon, color: iconColor, size: 24),
+            Icon(icon, color: iconColor, size: 20),
             const SizedBox(width: 12),
-            Text(label, style: GoogleFonts.poppins(color: Colors.grey[500], fontWeight: FontWeight.w600, fontSize: 16)),
+            Text(label, style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w700, fontSize: 14)),
           ],
         ),
-        Text(value, style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color, fontSize: 18)),
+        Text(value, style: GoogleFonts.poppins(fontWeight: FontWeight.w900, color: textColor, fontSize: 15)),
       ],
     );
   }

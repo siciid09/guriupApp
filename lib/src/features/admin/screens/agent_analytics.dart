@@ -64,20 +64,23 @@ Future<void> _fetchDeepAnalytics() async {
 
       if (!mounted) return;
 
-      // 2. KEEP CHATS & REVIEWS IN FIREBASE (As Requested)
-      final reviewsSnap = await FirebaseFirestore.instance
-          .collection('reviews')
-          .where('agentId', isEqualTo: uid)
-          .limit(50)
-          .get();
-
+      // 2. KEEP CHATS IN FIREBASE (As Requested)
       double calculatedRating = 0.0;
-      if (reviewsSnap.docs.isNotEmpty) {
-        double sum = 0;
-        for (var doc in reviewsSnap.docs) {
-          sum += (doc.data()['rating'] as num?)?.toDouble() ?? 0.0;
+      int reviewCount = 0;
+      try {
+        // Fetch reviews securely via backend
+        final reviewRes = await ApiService.getAgentAnalytics(uid); // Re-use the existing endpoint if it returns rating arrays, or direct HTTP
+        final reviewsList = reviewRes?['reviews'] as List? ?? [];
+        if (reviewsList.isNotEmpty) {
+          double sum = 0;
+          for (var r in reviewsList) {
+            sum += (r['rating'] as num?)?.toDouble() ?? 0.0;
+          }
+          calculatedRating = sum / reviewsList.length;
+          reviewCount = reviewsList.length;
         }
-        calculatedRating = sum / reviewsSnap.docs.length;
+      } catch (e) {
+        debugPrint("Reviews fetch error: $e");
       }
 
       // Calculate Real Average Reply Time using Firebase Chats
@@ -192,7 +195,8 @@ Future<void> _fetchDeepAnalytics() async {
           _typeDistribution = typesMap; // ✅ RESTORED
           _citySummary = citiesMap; // ✅ RESTORED
           _topAssets = topAssetsList;
-          _averageRating = reviewsSnap.docs.isEmpty
+          // ✅ FIX: Use reviewCount from the new API logic instead of the old Firestore snapshot
+          _averageRating = reviewCount == 0
               ? "No Reviews"
               : "${calculatedRating.toStringAsFixed(1)} ★";
           _avgReplyTime = calculatedReplyTime;

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:provider/provider.dart';
-import 'package:intl/intl.dart';
 
 // --- IMPORTS ---
 import 'package:guriup/src/features/propert/models/filter_model.dart';
@@ -19,21 +18,24 @@ class FilterSheet extends StatefulWidget {
 
 class _FilterSheetState extends State<FilterSheet> {
   // --- THEME COLORS ---
-  static const Color kPrimaryBlue = Color(0xFF2563EB); // Modern Royal Blue
-  // NOTE: kDarkText is now handled dynamically in build()
+  static const Color kPrimaryBlue = Color(0xFF2563EB); // Royal Brand Blue
 
   // --- LOCAL STATE ---
   String _selectedSaleType = 'Rent';
   String _selectedPropertyType = 'All';
-  bool _onlyPremium = false; // ✅ NEW: PlanTier state
+  String _selectedSortBy = 'newest';
+  String? _selectedFurnishing;
+  bool _onlyPremium = false;
+
   RangeValues _priceRange = const RangeValues(0, 1000000);
   RangeValues _sizeRange = const RangeValues(0, 5000);
 
   int? _selectedBeds;
   int? _selectedBaths;
+  int? _selectedParking;
 
-  // Dynamic Features Map
-  final Map<String, bool> _selectedFeatures = {};
+  // Selected Amenities Set
+  final Set<String> _selectedAmenities = {};
 
   // --- DATA LISTS ---
   final List<String> _propertyTypes = [
@@ -43,18 +45,34 @@ class _FilterSheetState extends State<FilterSheet> {
     'Villa',
     'Commercial',
     'Land',
-    'Hall',
-    'Office'
+    'Office',
+    'Hall'
   ];
 
-  // Amenities Mapping (Dynamic Logic)
+  final Map<String, String> _sortOptions = {
+    'newest': 'Newest First',
+    'price_asc': 'Price: Low to High',
+    'price_desc': 'Price: High to Low',
+    'size_desc': 'Size: Largest First',
+  };
+
+  final List<String> _furnishingOptions = [
+    'Any',
+    'Furnished',
+    'Semi-Furnished',
+    'Unfurnished'
+  ];
+
+  // Dynamic Amenities by Property Type
   final Map<String, List<String>> _amenitiesByType = {
     'All': [
       'Parking',
       'Security',
       'Internet',
       'Water Available',
-      'Electricity'
+      'Electricity',
+      'Generator',
+      'CCTV'
     ],
     'House': [
       'Furnished',
@@ -64,7 +82,8 @@ class _FilterSheetState extends State<FilterSheet> {
       'Parking',
       'Gate',
       'Porch',
-      'AC'
+      'AC',
+      'Water Tank'
     ],
     'Villa': [
       'Furnished',
@@ -75,7 +94,8 @@ class _FilterSheetState extends State<FilterSheet> {
       'Gate',
       'Gym',
       'Ocean View',
-      'AC'
+      'AC',
+      'Servant Quarter'
     ],
     'Apartment': [
       'Furnished',
@@ -85,7 +105,8 @@ class _FilterSheetState extends State<FilterSheet> {
       'Pool',
       'Parking',
       'Security',
-      'AC'
+      'AC',
+      'Backup Power'
     ],
     'Commercial': [
       'Meeting Room',
@@ -94,7 +115,8 @@ class _FilterSheetState extends State<FilterSheet> {
       'Security',
       'Internet',
       'Shopfront',
-      'Storage'
+      'Storage',
+      'Loading Bay'
     ],
     'Office': [
       'Meeting Room',
@@ -103,16 +125,18 @@ class _FilterSheetState extends State<FilterSheet> {
       'Security',
       'Internet',
       'AC',
-      'Kitchenette'
+      'Kitchenette',
+      'Reception'
     ],
-    'Land': ['Fenced', 'Water Available', 'Road Access', 'Electricity'],
-    'Hall': ['Stage', 'Sound System', 'AC', 'Parking', 'Restrooms', 'Security']
+    'Land': ['Fenced', 'Water Available', 'Road Access', 'Electricity', 'Title Deed'],
+    'Hall': ['Stage', 'Sound System', 'AC', 'Parking', 'Restrooms', 'Security', 'Lighting']
   };
 
-  // Manual Inputs
+  // Controllers
   final TextEditingController _minPriceCtrl = TextEditingController();
   final TextEditingController _maxPriceCtrl = TextEditingController();
   final TextEditingController _minSizeCtrl = TextEditingController();
+  final TextEditingController _maxSizeCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -121,109 +145,106 @@ class _FilterSheetState extends State<FilterSheet> {
     _initializeFilters(provider.tempFilters);
   }
 
+  @override
+  void dispose() {
+    _minPriceCtrl.dispose();
+    _maxPriceCtrl.dispose();
+    _minSizeCtrl.dispose();
+    _maxSizeCtrl.dispose();
+    super.dispose();
+  }
+
   void _initializeFilters(FilterModel filters) {
-    _selectedSaleType =
-        (filters.saleType == 'sale' || filters.saleType == 'buy')
-            ? 'Sale'
-            : 'Rent';
+    _selectedSaleType = (filters.saleType == 'sale' || filters.saleType == 'buy') ? 'Sale' : 'Rent';
     _selectedBeds = filters.minBedrooms;
     _selectedBaths = filters.minBathrooms;
+    _selectedParking = filters.minParkingSpaces;
+    _onlyPremium = filters.onlyPremium ?? false;
+    _selectedSortBy = filters.sortBy;
+    _selectedFurnishing = filters.furnishingStatus ?? 'Any';
 
-    // Set Property Type if filtering by one, else All
+    // Property Type
     if (filters.propertyTypes.isNotEmpty) {
       _selectedPropertyType = filters.propertyTypes.first;
     }
 
-    // Price
+    // Price Bounds
+    final double maxPossiblePrice = _selectedSaleType == 'Rent' ? 10000 : 1000000;
     double minP = filters.minPrice ?? 0;
-    double maxP =
-        filters.maxPrice ?? (_selectedSaleType == 'Rent' ? 5000 : 1000000);
-    _priceRange = RangeValues(minP, maxP);
+    double maxP = filters.maxPrice ?? maxPossiblePrice;
+    _priceRange = RangeValues(minP.clamp(0, maxPossiblePrice), maxP.clamp(0, maxPossiblePrice));
     _minPriceCtrl.text = minP > 0 ? minP.toStringAsFixed(0) : '';
-    _maxPriceCtrl.text = maxP > 0 ? maxP.toStringAsFixed(0) : '';
+    _maxPriceCtrl.text = (maxP > 0 && maxP < maxPossiblePrice) ? maxP.toStringAsFixed(0) : '';
 
-    // Size
+    // Size Bounds
     double minS = filters.minSize ?? 0;
-    _sizeRange = RangeValues(minS, 5000);
+    double maxS = filters.maxSize ?? 5000;
+    _sizeRange = RangeValues(minS.clamp(0, 5000), maxS.clamp(0, 5000));
     _minSizeCtrl.text = minS > 0 ? minS.toStringAsFixed(0) : '';
+    _maxSizeCtrl.text = (maxS > 0 && maxS < 5000) ? maxS.toStringAsFixed(0) : '';
 
-    // Initialize Features Selection
-    if (filters.isFurnished == true) _selectedFeatures['Furnished'] = true;
-    if (filters.hasGate == true) _selectedFeatures['Gate'] = true;
+    // Amenities
+    _selectedAmenities.clear();
+    _selectedAmenities.addAll(filters.amenities);
+
+    // Backwards Compatibility Mapping
+    if (filters.isFurnished == true) _selectedAmenities.add('Furnished');
+    if (filters.hasGate == true) _selectedAmenities.add('Gate');
   }
 
   @override
   Widget build(BuildContext context) {
-    // --- DARK MODE LOGIC ---
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-    final textColor = isDark ? Colors.white : const Color(0xFF1E293B);
-    final surfaceColor = isDark ? const Color(0xFF2C2C2C) : Colors.grey[50];
-    final borderColor = isDark ? Colors.grey[800]! : Colors.grey[300]!;
+    final bgColor = isDark ? const Color(0xFF18181B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final surfaceColor = isDark ? const Color(0xFF27272A) : const Color(0xFFF8FAFC);
+    final borderColor = isDark ? const Color(0xFF3F3F46) : const Color(0xFFE2E8F0);
 
     final isRent = _selectedSaleType == 'Rent';
 
-    // Calculate which amenities list to show
-    List<String> currentAmenities =
-        _amenitiesByType[_selectedPropertyType] ?? _amenitiesByType['All']!;
-
+    // Calculate Dynamic Amenities List
+    List<String> currentAmenities = _amenitiesByType[_selectedPropertyType] ?? _amenitiesByType['All']!;
     if (_selectedPropertyType != 'All') {
-      currentAmenities =
-          {...currentAmenities, ..._amenitiesByType['All']!}.toList();
+      currentAmenities = {...currentAmenities, ..._amenitiesByType['All']!}.toList();
     }
 
-    // Check if Land or Hall to hide Beds/Baths
-    final bool hideBedsBaths = ['Land', 'Commercial', 'Office', 'Hall']
-        .contains(_selectedPropertyType);
+    final bool hideBedsBaths = ['Land', 'Commercial', 'Office', 'Hall'].contains(_selectedPropertyType);
 
     return Container(
-      height:
-          MediaQuery.of(context).size.height * 0.90, // Taller for more content
-      // 👇 ADD THIS PADDING TO FIX KEYBOARD OVERLAP
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
+      height: MediaQuery.of(context).size.height * 0.92,
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       ),
       child: Column(
         children: [
-          // --- HEADER ---
+          // 1. SHEET HEADER
           _buildHeader(context, isDark, textColor, borderColor),
 
+          // 2. SCROLLABLE FILTER CONTENT
           Expanded(
             child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                  24, 20, 24, MediaQuery.of(context).viewInsets.bottom + 20),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
               physics: const BouncingScrollPhysics(),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 1. TYPE TOGGLE (Rent/Sale)
+                  // Type Toggle (Rent / Sale)
                   _buildTypeToggle(isDark),
-                  const SizedBox(height: 25),
+                  const SizedBox(height: 24),
 
-                  // 2. PROPERTY TYPE (Horizontal Scroll)
+                  // Sort By Selector
+                  _buildSectionTitle("Sort By", textColor),
+                  const SizedBox(height: 10),
+                  _buildSortSelector(isDark, surfaceColor, borderColor, textColor),
+                  const SizedBox(height: 24),
+
+                  // Property Type (Horizontal Scroll)
                   _buildSectionTitle("Property Type", textColor),
-                  const SizedBox(height: 12),
-
-                  // ✅ NEW: Verified Filter
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text("Verified Partners Only",
-                        style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: textColor)),
-                    secondary: const Icon(Icons.verified, color: kPrimaryBlue),
-                    value: _onlyPremium,
-                    activeColor: kPrimaryBlue,
-                    onChanged: (val) => setState(() => _onlyPremium = val),
-                  ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   SizedBox(
-                    height: 40,
+                    height: 42,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: _propertyTypes.length,
@@ -237,62 +258,90 @@ class _FilterSheetState extends State<FilterSheet> {
                           onSelected: (val) {
                             setState(() {
                               _selectedPropertyType = type;
-                              // Clear irrelevant features when switching types
-                              _selectedFeatures.clear();
                             });
                           },
-                          selectedColor: kPrimaryBlue.withOpacity(0.1),
-                          backgroundColor:
-                              isDark ? const Color(0xFF2C2C2C) : Colors.white,
+                          selectedColor: kPrimaryBlue.withOpacity(0.12),
+                          backgroundColor: surfaceColor,
                           labelStyle: GoogleFonts.poppins(
-                              color: isSelected
-                                  ? kPrimaryBlue
-                                  : (isDark
-                                      ? Colors.grey[400]
-                                      : Colors.grey[600]),
-                              fontWeight: isSelected
-                                  ? FontWeight.w600
-                                  : FontWeight.normal,
-                              fontSize: 13),
+                            color: isSelected ? kPrimaryBlue : (isDark ? Colors.grey[400] : Colors.grey[700]),
+                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                            fontSize: 13,
+                          ),
                           side: BorderSide(
-                              color: isSelected
-                                  ? kPrimaryBlue
-                                  : (isDark
-                                      ? Colors.grey[700]!
-                                      : Colors.grey[300]!)),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20)),
+                            color: isSelected ? kPrimaryBlue : borderColor,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                         );
                       },
                     ),
                   ),
-                  const SizedBox(height: 30),
+                  const SizedBox(height: 24),
 
-                  // 3. PRICE RANGE
-                  _buildSectionTitle(
-                      "Price Range (${isRent ? '/mo' : 'Total'})", textColor),
+                  // Verified Partners Only
+                  Container(
+                    decoration: BoxDecoration(
+                      color: surfaceColor,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: SwitchListTile.adaptive(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      title: Text(
+                        "Verified Listings Only",
+                        style: GoogleFonts.poppins(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                          color: textColor,
+                        ),
+                      ),
+                      subtitle: Text(
+                        "Show properties from verified agencies & partners",
+                        style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey[500]),
+                      ),
+                      secondary: const Icon(Icons.verified_rounded, color: kPrimaryBlue),
+                      value: _onlyPremium,
+                      activeColor: kPrimaryBlue,
+                      onChanged: (val) => setState(() => _onlyPremium = val),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // Price Range (Inputs + Dual Slider)
+                  _buildSectionTitle("Price Range (${isRent ? '/month' : 'Total'})", textColor),
                   const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
-                          child: _buildManualInput(_minPriceCtrl, "Min", isDark,
-                              textColor, borderColor, surfaceColor!)),
+                        child: _buildManualInput(
+                          _minPriceCtrl,
+                          "Min (\$)",
+                          isDark,
+                          textColor,
+                          borderColor,
+                          surfaceColor,
+                        ),
+                      ),
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        child: Text("-",
-                            style: TextStyle(
-                                fontSize: 20, color: Colors.grey[500])),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text("–", style: TextStyle(fontSize: 18, color: Colors.grey[500])),
                       ),
                       Expanded(
-                          child: _buildManualInput(_maxPriceCtrl, "Max", isDark,
-                              textColor, borderColor, surfaceColor)),
+                        child: _buildManualInput(
+                          _maxPriceCtrl,
+                          "Max (\$)",
+                          isDark,
+                          textColor,
+                          borderColor,
+                          surfaceColor,
+                        ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 8),
                   RangeSlider(
                     values: _priceRange,
                     min: 0,
-                    max: isRent ? 10000 : 10000000,
+                    max: isRent ? 10000 : 1000000,
                     divisions: 100,
                     activeColor: kPrimaryBlue,
                     inactiveColor: isDark ? Colors.grey[800] : Colors.grey[200],
@@ -303,158 +352,218 @@ class _FilterSheetState extends State<FilterSheet> {
                     onChanged: (RangeValues values) {
                       setState(() {
                         _priceRange = values;
-                        _minPriceCtrl.text = values.start.toInt().toString();
+                        _minPriceCtrl.text = values.start > 0 ? values.start.toInt().toString() : '';
                         _maxPriceCtrl.text = values.end.toInt().toString();
                       });
                     },
                   ),
+                  const SizedBox(height: 20),
 
-                  // 4. BEDS & BATHS (Conditional)
+                  // Bedrooms & Bathrooms (Conditional)
                   if (!hideBedsBaths) ...[
-                    const SizedBox(height: 25),
                     _buildSectionTitle("Bedrooms", textColor),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     _buildNumberSelector(
-                        selected: _selectedBeds,
-                        isDark: isDark,
-                        onSelect: (val) => setState(() => _selectedBeds = val)),
+                      selected: _selectedBeds,
+                      isDark: isDark,
+                      borderColor: borderColor,
+                      surfaceColor: surfaceColor,
+                      onSelect: (val) => setState(() => _selectedBeds = val),
+                    ),
                     const SizedBox(height: 20),
+
                     _buildSectionTitle("Bathrooms", textColor),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     _buildNumberSelector(
-                        selected: _selectedBaths,
-                        isDark: isDark,
-                        onSelect: (val) =>
-                            setState(() => _selectedBaths = val)),
+                      selected: _selectedBaths,
+                      isDark: isDark,
+                      borderColor: borderColor,
+                      surfaceColor: surfaceColor,
+                      onSelect: (val) => setState(() => _selectedBaths = val),
+                    ),
+                    const SizedBox(height: 24),
                   ],
 
-                  const SizedBox(height: 30),
-
-                  // 5. SIZE
+                  // Area Size Range
                   _buildSectionTitle("Area Size (m²)", textColor),
                   const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
-                          child: _buildManualInput(
-                              _minSizeCtrl,
-                              "Min Size",
-                              isDark,
-                              textColor,
-                              borderColor, // Uses surfaceColor, but if it's null, uses Colors.white instead
-                              surfaceColor ?? Colors.white)),
-                      const SizedBox(width: 15),
+                        child: _buildManualInput(
+                          _minSizeCtrl,
+                          "Min m²",
+                          isDark,
+                          textColor,
+                          borderColor,
+                          surfaceColor,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text("–", style: TextStyle(fontSize: 18, color: Colors.grey[500])),
+                      ),
                       Expanded(
-                        flex: 2,
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 4,
-                            activeTrackColor: kPrimaryBlue,
-                            inactiveTrackColor:
-                                isDark ? Colors.grey[800] : Colors.grey[200],
-                            thumbColor: Colors.white,
-                            overlayColor: kPrimaryBlue.withOpacity(0.1),
-                            valueIndicatorColor: kPrimaryBlue,
-                            thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 10, elevation: 4),
-                          ),
-                          child: Slider(
-                            value: _sizeRange.start,
-                            min: 0,
-                            max: 5000,
-                            label: "${_sizeRange.start.round()} m²",
-                            onChanged: (val) => setState(() {
-                              _sizeRange = RangeValues(val, 5000);
-                              _minSizeCtrl.text = val.toInt().toString();
-                            }),
-                          ),
+                        child: _buildManualInput(
+                          _maxSizeCtrl,
+                          "Max m²",
+                          isDark,
+                          textColor,
+                          borderColor,
+                          surfaceColor,
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  RangeSlider(
+                    values: _sizeRange,
+                    min: 0,
+                    max: 5000,
+                    divisions: 100,
+                    activeColor: kPrimaryBlue,
+                    inactiveColor: isDark ? Colors.grey[800] : Colors.grey[200],
+                    labels: RangeLabels(
+                      "${_sizeRange.start.round()} m²",
+                      "${_sizeRange.end.round()} m²",
+                    ),
+                    onChanged: (RangeValues values) {
+                      setState(() {
+                        _sizeRange = values;
+                        _minSizeCtrl.text = values.start > 0 ? values.start.toInt().toString() : '';
+                        _maxSizeCtrl.text = values.end.toInt().toString();
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 24),
 
-                  const SizedBox(height: 30),
+                  // Furnishing Status
+                  if (!hideBedsBaths) ...[
+                    _buildSectionTitle("Furnishing Status", textColor),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _furnishingOptions.map((opt) {
+                        final isSel = _selectedFurnishing == opt;
+                        return ChoiceChip(
+                          label: Text(opt),
+                          selected: isSel,
+                          onSelected: (val) => setState(() => _selectedFurnishing = opt),
+                          selectedColor: kPrimaryBlue.withOpacity(0.12),
+                          backgroundColor: surfaceColor,
+                          labelStyle: GoogleFonts.poppins(
+                            color: isSel ? kPrimaryBlue : (isDark ? Colors.grey[400] : Colors.grey[700]),
+                            fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
+                            fontSize: 13,
+                          ),
+                          side: BorderSide(color: isSel ? kPrimaryBlue : borderColor),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
 
-                  // 6. DYNAMIC FEATURES
-                  _buildSectionTitle(
-                      "Amenities for $_selectedPropertyType", textColor),
-                  const SizedBox(height: 15),
+                  // Parking Spaces
+                  _buildSectionTitle("Parking Spaces", textColor),
+                  const SizedBox(height: 10),
+                  _buildNumberSelector(
+                    selected: _selectedParking,
+                    isDark: isDark,
+                    borderColor: borderColor,
+                    surfaceColor: surfaceColor,
+                    onSelect: (val) => setState(() => _selectedParking = val),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // Dynamic Amenities (Multi-Select)
+                  _buildSectionTitle("Amenities & Features", textColor),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 10,
-                    children: currentAmenities.map((key) {
-                      final isSelected = _selectedFeatures[key] == true;
+                    children: currentAmenities.map((amenity) {
+                      final isSelected = _selectedAmenities.contains(amenity);
                       return FilterChip(
-                        label: Text(key),
+                        label: Text(amenity),
                         selected: isSelected,
                         onSelected: (bool selected) {
-                          setState(() => _selectedFeatures[key] = selected);
+                          setState(() {
+                            if (selected) {
+                              _selectedAmenities.add(amenity);
+                            } else {
+                              _selectedAmenities.remove(amenity);
+                            }
+                          });
                         },
-                        selectedColor: kPrimaryBlue.withOpacity(0.1),
+                        selectedColor: kPrimaryBlue.withOpacity(0.12),
                         checkmarkColor: kPrimaryBlue,
                         labelStyle: GoogleFonts.poppins(
-                            color: isSelected
-                                ? kPrimaryBlue
-                                : (isDark
-                                    ? Colors.grey[400]
-                                    : Colors.grey[700]),
-                            fontSize: 12,
-                            fontWeight: isSelected
-                                ? FontWeight.w600
-                                : FontWeight.normal),
-                        backgroundColor:
-                            isDark ? const Color(0xFF2C2C2C) : Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 4, vertical: 8),
+                          color: isSelected ? kPrimaryBlue : (isDark ? Colors.grey[400] : Colors.grey[700]),
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                        ),
+                        backgroundColor: surfaceColor,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: BorderSide(
-                                color: isSelected
-                                    ? kPrimaryBlue
-                                    : (isDark
-                                        ? Colors.grey[700]!
-                                        : Colors.grey[300]!))),
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(color: isSelected ? kPrimaryBlue : borderColor),
+                        ),
                       );
                     }).toList(),
                   ),
 
-                  const SizedBox(height: 60),
+                  const SizedBox(height: 40),
                 ],
               ),
             ),
           ),
 
-          // --- FOOTER BUTTONS ---
+          // 3. STICKY FOOTER ACTIONS
           _buildFooter(context, bgColor, borderColor),
         ],
       ),
     );
   }
 
-  // --- WIDGET COMPONENTS ---
+  // --- COMPONENT BUILDERS ---
 
-  Widget _buildHeader(
-      BuildContext context, bool isDark, Color textColor, Color borderColor) {
+  Widget _buildHeader(BuildContext context, bool isDark, Color textColor, Color borderColor) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: borderColor)),
+        border: Border(bottom: BorderSide(color: borderColor.withOpacity(0.5))),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Column(
         children: [
-          Text("Filters",
-              style: GoogleFonts.poppins(
-                  fontSize: 18, fontWeight: FontWeight.bold, color: textColor)),
-          GestureDetector(
-            onTap: () => Navigator.pop(context),
-            child: Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isDark ? Colors.grey[800] : Colors.grey[100]),
-              child: const Icon(Icons.close, size: 20, color: Colors.grey),
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Colors.grey[400]!.withOpacity(0.5),
+              borderRadius: BorderRadius.circular(10),
             ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                "Filter Properties",
+                style: GoogleFonts.poppins(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: textColor,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => Navigator.pop(context),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+              ),
+            ],
           ),
         ],
       ),
@@ -465,8 +574,8 @@ class _FilterSheetState extends State<FilterSheet> {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2C) : Colors.grey[100],
-        borderRadius: BorderRadius.circular(14),
+        color: isDark ? const Color(0xFF27272A) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
@@ -479,8 +588,7 @@ class _FilterSheetState extends State<FilterSheet> {
 
   Widget _buildToggleBtn(String label, bool isDark) {
     final isSelected = _selectedSaleType == label;
-    // For Dark mode selected: lighter grey or just standard white card
-    final activeBg = isDark ? const Color(0xFF424242) : Colors.white;
+    final activeBg = isDark ? const Color(0xFF3F3F46) : Colors.white;
 
     return Expanded(
       child: GestureDetector(
@@ -494,9 +602,10 @@ class _FilterSheetState extends State<FilterSheet> {
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                        color: Colors.black.withOpacity(0.05),
-                        blurRadius: 4,
-                        offset: const Offset(0, 2))
+                      color: Colors.black.withOpacity(0.04),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    )
                   ]
                 : [],
           ),
@@ -505,9 +614,7 @@ class _FilterSheetState extends State<FilterSheet> {
               label == 'Sale' ? "Buy" : label,
               style: GoogleFonts.poppins(
                 fontWeight: FontWeight.w600,
-                color: isSelected
-                    ? kPrimaryBlue
-                    : (isDark ? Colors.grey[400] : Colors.grey[600]),
+                color: isSelected ? kPrimaryBlue : (isDark ? Colors.grey[400] : Colors.grey[600]),
               ),
             ),
           ),
@@ -516,48 +623,77 @@ class _FilterSheetState extends State<FilterSheet> {
     );
   }
 
-  Widget _buildManualInput(TextEditingController ctrl, String hint, bool isDark,
-      Color textColor, Color borderColor, Color fillColor) {
+  Widget _buildSortSelector(bool isDark, Color surfaceColor, Color borderColor, Color textColor) {
     return Container(
-      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-          color: fillColor,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: borderColor)),
-      child: TextField(
-        controller: ctrl,
-        keyboardType: TextInputType.number,
-        style: GoogleFonts.poppins(
-            fontWeight: FontWeight.w600, fontSize: 14, color: textColor),
-        decoration: InputDecoration(
-          hintText: hint,
-          hintStyle: GoogleFonts.poppins(
-              fontSize: 13,
-              color: isDark ? Colors.grey[500] : Colors.grey[400]),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          border: InputBorder.none,
-          suffixText: ctrl.text.length > 4 ? "" : null, // Hide if too long
+        color: surfaceColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _selectedSortBy,
+          isExpanded: true,
+          dropdownColor: isDark ? const Color(0xFF27272A) : Colors.white,
+          icon: Icon(Icons.keyboard_arrow_down_rounded, color: Colors.grey[500]),
+          items: _sortOptions.entries.map((e) {
+            return DropdownMenuItem<String>(
+              value: e.key,
+              child: Text(
+                e.value,
+                style: GoogleFonts.poppins(fontSize: 14, color: textColor, fontWeight: FontWeight.w500),
+              ),
+            );
+          }).toList(),
+          onChanged: (val) {
+            if (val != null) setState(() => _selectedSortBy = val);
+          },
         ),
-        onChanged: (val) {
-          // Logic to update slider visually could go here
-        },
       ),
     );
   }
 
-  Widget _buildNumberSelector(
-      {required int? selected,
-      required bool isDark,
-      required Function(int?) onSelect}) {
+  Widget _buildManualInput(
+    TextEditingController ctrl,
+    String hint,
+    bool isDark,
+    Color textColor,
+    Color borderColor,
+    Color fillColor,
+  ) {
+    return Container(
+      height: 48,
+      decoration: BoxDecoration(
+        color: fillColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      child: TextField(
+        controller: ctrl,
+        keyboardType: TextInputType.number,
+        style: GoogleFonts.poppins(fontWeight: FontWeight.w600, fontSize: 14, color: textColor),
+        decoration: InputDecoration(
+          hintText: hint,
+          hintStyle: GoogleFonts.poppins(fontSize: 13, color: isDark ? Colors.grey[500] : Colors.grey[400]),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          border: InputBorder.none,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNumberSelector({
+    required int? selected,
+    required bool isDark,
+    required Color borderColor,
+    required Color surfaceColor,
+    required Function(int?) onSelect,
+  }) {
     final options = [null, 1, 2, 3, 4, 5, 6];
 
-    final inactiveBg = isDark ? const Color(0xFF2C2C2C) : Colors.white;
-    final inactiveBorder = isDark ? Colors.grey[700]! : Colors.grey[300]!;
-    final inactiveText = isDark ? Colors.grey[400]! : Colors.grey[700]!;
-
     return SizedBox(
-      height: 40,
+      height: 42,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: options.length,
@@ -571,21 +707,20 @@ class _FilterSheetState extends State<FilterSheet> {
             onTap: () => onSelect(val),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
-              width: 55,
+              width: 58,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: isSelected ? kPrimaryBlue : inactiveBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                    color: isSelected ? kPrimaryBlue : inactiveBorder),
+                color: isSelected ? kPrimaryBlue : surfaceColor,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: isSelected ? kPrimaryBlue : borderColor),
               ),
               child: Text(
                 label,
                 style: GoogleFonts.poppins(
-                    color: isSelected ? Colors.white : inactiveText,
-                    fontWeight:
-                        isSelected ? FontWeight.w600 : FontWeight.normal,
-                    fontSize: 13),
+                  color: isSelected ? Colors.white : (isDark ? Colors.grey[400] : Colors.grey[700]),
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  fontSize: 13,
+                ),
               ),
             ),
           );
@@ -595,15 +730,13 @@ class _FilterSheetState extends State<FilterSheet> {
   }
 
   Widget _buildFooter(BuildContext context, Color bgColor, Color borderColor) {
-    final bottomPadding =
-        MediaQuery.of(context).padding.bottom; // ✅ Safe Area Fix
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+
     return Container(
-      // ✅ Dynamic bottom padding prevents overlap
-      padding: EdgeInsets.fromLTRB(
-          24, 16, 24, bottomPadding > 0 ? bottomPadding + 16 : 32),
+      padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPadding > 0 ? bottomPadding + 12 : 24),
       decoration: BoxDecoration(
         color: bgColor,
-        border: Border(top: BorderSide(color: borderColor)),
+        border: Border(top: BorderSide(color: borderColor.withOpacity(0.5))),
       ),
       child: Row(
         children: [
@@ -614,41 +747,51 @@ class _FilterSheetState extends State<FilterSheet> {
                 setState(() {
                   _selectedSaleType = 'Rent';
                   _selectedPropertyType = 'All';
+                  _selectedSortBy = 'newest';
+                  _selectedFurnishing = 'Any';
                   _selectedBeds = null;
                   _selectedBaths = null;
+                  _selectedParking = null;
+                  _onlyPremium = false;
                   _priceRange = const RangeValues(0, 1000000);
                   _sizeRange = const RangeValues(0, 5000);
                   _minPriceCtrl.clear();
                   _maxPriceCtrl.clear();
                   _minSizeCtrl.clear();
-                  _selectedFeatures.clear();
+                  _maxSizeCtrl.clear();
+                  _selectedAmenities.clear();
                 });
-                Provider.of<FilterProvider>(context, listen: false)
-                    .clearTempFilters();
+                Provider.of<FilterProvider>(context, listen: false).clearTempFilters();
               },
-              child: Text(context.tr('reset'), // ✅ Localized
-                  style: GoogleFonts.poppins(
-                      color: Colors.grey[600], fontWeight: FontWeight.w600)),
+              child: Text(
+                context.tr('reset') ?? 'Reset',
+                style: GoogleFonts.poppins(
+                  color: Colors.grey[600],
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 14),
           Expanded(
             flex: 2,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: kPrimaryBlue,
                 padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-                elevation: 4,
-                shadowColor: kPrimaryBlue.withOpacity(0.3),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                elevation: 0,
               ),
               onPressed: _applyFilters,
-              child: Text(context.tr('show_results'), // ✅ Localized
-                  style: GoogleFonts.poppins(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15)),
+              child: Text(
+                context.tr('show_results') ?? 'Apply Filters',
+                style: GoogleFonts.poppins(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
+              ),
             ),
           ),
         ],
@@ -657,9 +800,10 @@ class _FilterSheetState extends State<FilterSheet> {
   }
 
   Widget _buildSectionTitle(String title, Color textColor) {
-    return Text(title,
-        style: GoogleFonts.poppins(
-            fontSize: 15, fontWeight: FontWeight.w600, color: textColor));
+    return Text(
+      title,
+      style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.bold, color: textColor),
+    );
   }
 
   String _formatCurrency(double val) {
@@ -674,8 +818,8 @@ class _FilterSheetState extends State<FilterSheet> {
     double? minP = double.tryParse(_minPriceCtrl.text.replaceAll(',', ''));
     double? maxP = double.tryParse(_maxPriceCtrl.text.replaceAll(',', ''));
     double? minS = double.tryParse(_minSizeCtrl.text.replaceAll(',', ''));
+    double? maxS = double.tryParse(_maxSizeCtrl.text.replaceAll(',', ''));
 
-    // Prepare Type List
     List<String> types = [];
     if (_selectedPropertyType != 'All') types.add(_selectedPropertyType);
 
@@ -684,22 +828,23 @@ class _FilterSheetState extends State<FilterSheet> {
       propertyTypes: types,
       minPrice: minP,
       maxPrice: maxP,
+      minSize: minS,
+      maxSize: maxS,
       minBedrooms: _selectedBeds,
       minBathrooms: _selectedBaths,
-      minSize: minS,
-      onlyPremium: _onlyPremium, // ✅ Passing the tier filter
-
-      // --- FIX: PREVENT TEXT SEARCH WIPEOUT ---
-      // We explicitly carry over whatever keyword they typed in the search bar
+      minParkingSpaces: _selectedParking,
+      furnishingStatus: _selectedFurnishing == 'Any' ? null : _selectedFurnishing,
+      onlyPremium: _onlyPremium,
+      amenities: _selectedAmenities.toList(),
+      sortBy: _selectedSortBy,
       keywords: provider.tempFilters.keywords ?? provider.searchKeyword,
-
-      // Map Dynamic Features back to Model Fields
-      isFurnished: _selectedFeatures['Furnished'],
-      hasGate: _selectedFeatures['Gate'] ?? _selectedFeatures['Security'],
+      isFurnished: _selectedAmenities.contains('Furnished'),
+      hasGate: _selectedAmenities.contains('Gate') || _selectedAmenities.contains('Security'),
     );
 
     provider.updateTempFilters(newFilters);
     provider.applyFilters();
+    provider.changeTab(0); // ✅ FIX: Forces the tab to stay on Home
     Navigator.pop(context, true);
   }
 }

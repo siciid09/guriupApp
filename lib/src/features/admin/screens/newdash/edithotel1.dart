@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
@@ -14,6 +16,7 @@ import 'package:google_fonts/google_fonts.dart';
 //import 'package:guriup/src/features/subscription/subscription_screen.dart';
 import 'package:provider/provider.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
+import 'package:uuid/uuid.dart';
 
 class AddEditHotelScreen extends StatefulWidget {
   final String? hotelId; // If null, we are in "Add Mode"
@@ -331,22 +334,13 @@ class _AddEditHotelScreenState extends State<AddEditHotelScreen> {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       try {
-        var doc = await FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(user.uid)
-            .get();
-        if (!doc.exists) {
-          doc = await FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .get();
-        }
-
-        if (doc.exists) {
+        final userData = await ApiService.getUserProfile(user.uid);
+        if (userData != null) {
           setState(() {
-            _userRole = doc.data()?['role'] ?? doc.data()?['type'] ?? 'user';
-            _planExpiryDate =
-                (doc.data()?['planExpiryDate'] as Timestamp?)?.toDate();
+            _userRole = userData['role'] ?? userData['type'] ?? 'user';
+            if (userData['planExpiryDate'] != null) {
+               _planExpiryDate = DateTime.tryParse(userData['planExpiryDate'].toString());
+            }
           });
         }
       } catch (e) {
@@ -518,13 +512,8 @@ class _AddEditHotelScreenState extends State<AddEditHotelScreen> {
     final limits = subProvider.limits;
 
     try {
-      final existingHotels = await FirebaseFirestore.instance
-          .collection('hotels')
-          .where('hotelAdminId', isEqualTo: uid)
-          .count()
-          .get();
-
-      final currentCount = existingHotels.count ?? 0;
+      final response = await HotelApiService().getHotels(adminId: uid);
+      final currentCount = response.isSuccess && response.data != null ? response.data!.length : 0;
 
       if (currentCount >= limits.maxActiveListings) {
         if (mounted) {
@@ -583,16 +572,11 @@ class _AddEditHotelScreenState extends State<AddEditHotelScreen> {
       if (user == null) throw Exception("User not logged in");
 
       // --- 1. ID GENERATION ---
-      final DocumentReference hotelRef = _isEditing
-          ? FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId)
-          : FirebaseFirestore.instance.collection('hotels').doc();
+      final String targetHotelId = _isEditing ? widget.hotelId! : const Uuid().v4();
 
       // --- 2. PERMISSION RULES ---
       if (!_isEditing) {
-        final userDocRef =
-            FirebaseFirestore.instance.collection('users').doc(user.uid);
-        final userSnapshot = await userDocRef.get();
-        final userData = userSnapshot.data() ?? {};
+        final userData = await ApiService.getUserProfile(user.uid) ?? {};
         final String role = userData['role'] ?? 'user';
 
         if (role == 'agent')
@@ -614,7 +598,7 @@ class _AddEditHotelScreenState extends State<AddEditHotelScreen> {
           final storageRef = FirebaseStorage.instance
               .ref()
               .child('hotel_images')
-              .child(hotelRef.id)
+              .child(targetHotelId)
               .child('${DateTime.now().toIso8601String()}_${imageFile.name}');
 
           await storageRef.putFile(File(imageFile.path));
@@ -678,38 +662,14 @@ class _AddEditHotelScreenState extends State<AddEditHotelScreen> {
         },
       };
 
-      // --- 5. SAVE OR UPDATE ---
+      // --- 5. SAVE OR UPDATE VIA API ---
       if (_isEditing) {
-        await hotelRef.update(hotelData);
+        final response = await HotelApiService().updateHotel(widget.hotelId!, hotelData);
+        if (!response.isSuccess) throw Exception(response.message);
       } else {
-        final userDocRef =
-            FirebaseFirestore.instance.collection('users').doc(user.uid);
-        final userSnapshot = await userDocRef.get();
-        final userData = userSnapshot.data() ?? {};
-        final String role = userData['role'] ?? 'user';
-
-        final String? assignedOwnerId = (role == 'admin') ? null : user.uid;
-
-        hotelData.addAll({
-          'createdAt': Timestamp.now(),
-          'ownerId': assignedOwnerId,
-          'hotelAdminId': assignedOwnerId,
-          'featured': false,
-          'agentVerified': false,
-        });
-
-        await hotelRef.set(hotelData);
-
-        if (role != 'admin') {
-          Map<String, dynamic> userUpdates = {
-            'managedHotelId': hotelRef.id,
-            'isHotelOwner': true,
-          };
-          if (role != 'hoadmin') {
-            userUpdates['role'] = 'hoadmin';
-          }
-          await userDocRef.update(userUpdates);
-        }
+        hotelData['planExpiryDate'] = _planExpiryDate?.toIso8601String();
+        final response = await HotelApiService().createHotel(hotelData);
+        if (!response.isSuccess) throw Exception(response.message);
       }
 
       if (mounted) {

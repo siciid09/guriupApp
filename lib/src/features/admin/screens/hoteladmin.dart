@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
+import 'package:guriup/src/features/admin/screens/bookingman.dart';
 import 'package:guriup/src/features/admin/screens/newdash/dash.dart';
 import 'package:guriup/src/features/admin/screens/newdash/hotel_analytics.dart';
-import 'package:guriup/src/features/hotels/bookingman.dart';
+///import 'package:guriup/src/features/hotels/bookingman.dart';
 import 'package:intl/intl.dart';
 
 // Your existing imports
@@ -59,21 +61,18 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) return;
 
-      var userDoc = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(user.uid)
-          .get();
-      if (!userDoc.exists) {
-        userDoc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .get();
+      // ✅ FIX: Fetch hotel assignment from API, NOT Firebase Firestore
+      String? managedHotelId;
+      final hotelRes = await HotelApiService().getHotels(adminId: user.uid);
+      
+      if (hotelRes.isSuccess && hotelRes.data != null && hotelRes.data!.isNotEmpty) {
+        final hotelData = hotelRes.data![0];
+        managedHotelId = hotelData['id'] ?? hotelData['_id'];
+        
+        if (hotelData['planExpiryDate'] != null) {
+          _planExpiryDate = DateTime.tryParse(hotelData['planExpiryDate'].toString());
+        }
       }
-      final userData = userDoc.data() ?? {};
-
-      final plan = userData['planTier'] ?? 'free';
-      final managedHotelId = userData['managedHotelId'];
-      _planExpiryDate = (userData['planExpiryDate'] as Timestamp?)?.toDate();
 
       if (managedHotelId != null) {
         if (mounted) {
@@ -82,22 +81,19 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
           });
         }
 
-        _hotelSubscription = FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(managedHotelId)
-            .snapshots()
-            .listen((hotelDoc) {
-          if (hotelDoc.exists && mounted) {
-            setState(() {
-              _hotelName = hotelDoc.data()?['name'] ?? "My Hotel";
-              _fullHotelData = hotelDoc.data();
-              List<dynamic> images = hotelDoc.data()?['images'] ?? [];
-              _profilePic =
-                  images.isNotEmpty ? images.first.toString() : user.photoURL;
-              _isLoading = false;
-            });
-          }
-        });
+        // ✅ Fetch Hotel via API
+        final response = await HotelApiService().getHotelById(managedHotelId);
+        if (response.isSuccess && response.data != null && mounted) {
+          setState(() {
+            _hotelName = response.data?['name'] ?? "My Hotel";
+            _fullHotelData = response.data;
+            List<dynamic> images = response.data?['images'] ?? [];
+            _profilePic = images.isNotEmpty ? images.first.toString() : user.photoURL;
+            _isLoading = false;
+          });
+        } else {
+          if (mounted) setState(() => _isLoading = false);
+        }
       } else {
         if (mounted) setState(() => _isLoading = false);
       }
@@ -150,7 +146,16 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
     }
 
     final List<Widget> pages = [
-      OverviewTab(hotelId: _hotelId!, planTier: _userPlan),
+      OverviewTab(
+        hotelId: _hotelId!, 
+        planTier: _userPlan,
+        // Pass the function to change tabs dynamically
+        onNavigateTab: (index) {
+          setState(() {
+            _currentIndex = index;
+          });
+        },
+      ),
       HotelAnalyticsTab(
           hotelId: _hotelId!,
           planTier: _userPlan,
@@ -306,20 +311,8 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
               return Expanded(
                 child: GestureDetector(
                   onTap: () {
-                    // --- YOUR LINK (HREF) ROUTING LOGIC ---
-                    if (index == 2) {
-                      // Acts exactly like href="/bookings"
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsDashboardScreen(hotelId: _hotelId!)));
-                    } else if (index == 3) {
-                      // Acts exactly like href="/rooms"
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => RoomManagementScreen(hotelId: _hotelId!)));
-                    } else if (index == 5) {
-                      // Acts exactly like href="/dining"
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const RestaurantManScreen()));
-                    } else {
-                      // Standard behavior for Overview, Analytics, and Chats
-                      setState(() => _currentIndex = index);
-                    }
+                    // Instantly switches the visible tab in the IndexedStack
+                    setState(() => _currentIndex = index);
                   },
                   behavior: HitTestBehavior.opaque,
                   child: AnimatedContainer(
@@ -449,9 +442,7 @@ class _ChatsTabState extends State<_ChatsTab> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    if (!widget.isPro) {
-      return _buildPremiumLockState(theme, isDark);
-    }
+    // Premium lock removed - Chats are now free for all users!
 
     return Column(
       children: [
@@ -492,9 +483,11 @@ class _ChatsTabState extends State<_ChatsTab> {
           child: StreamBuilder<QuerySnapshot>(
             stream: FirebaseFirestore.instance
                 .collection('chats')
-                .where('hotelId', isEqualTo: widget.hotelId)
-                .orderBy('lastMessageTime', descending: true)
-                .limit(50)
+                .where(Filter.or(
+                  Filter('hotelId', isEqualTo: widget.hotelId),
+                  Filter('propertyId', isEqualTo: widget.hotelId),
+                ))
+                // .orderBy is REMOVED here to completely bypass the Missing Index crash
                 .snapshots(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
@@ -506,7 +499,21 @@ class _ChatsTabState extends State<_ChatsTab> {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              final allChats = snapshot.data?.docs ?? [];
+              // 1. Get docs and sort them LOCALLY in Dart to bypass Firestore index requirements
+              var allChats = snapshot.data?.docs.toList() ?? [];
+              allChats.sort((a, b) {
+                final aData = a.data() as Map<String, dynamic>;
+                final bData = b.data() as Map<String, dynamic>;
+                final aTime = aData['lastMessageTime'] as Timestamp?;
+                final bTime = bData['lastMessageTime'] as Timestamp?;
+                
+                if (aTime == null && bTime == null) return 0;
+                if (aTime == null) return 1;
+                if (bTime == null) return -1;
+                return bTime.compareTo(aTime); // Descending (newest first)
+              });
+
+              // 2. Filter search query
               final filteredChats = allChats.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
                 final name = (data['guestName'] ??

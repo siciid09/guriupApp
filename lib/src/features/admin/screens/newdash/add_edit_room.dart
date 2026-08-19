@@ -2,8 +2,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
 import 'package:guriup/src/features/admin/screens/plans.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -13,6 +15,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 //import 'package:guriup/src/features/subscription/subscription_screen.dart';
 import 'package:provider/provider.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_provider.dart';
+import 'package:uuid/uuid.dart';
 
 class AddEditRoomPage extends StatefulWidget {
   final String? hotelId;
@@ -131,62 +134,62 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
     super.dispose();
   }
 
-  Future<void> _fetchUserData() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      try {
-        var doc = await FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(user.uid)
-            .get();
-        if (!doc.exists) {
-          doc = await FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .get();
+Future<void> _fetchUserData() async {
+    try {
+      // 1. Try to use the hotelId passed from the previous screen
+      if (widget.hotelId != null) {
+        _selectedHotelId = widget.hotelId;
+        _assignedHotelId = widget.hotelId;
+        
+        if (widget.hotelName != null) {
+          _assignedHotelName = widget.hotelName;
+        } else {
+          await _fetchAssignedHotelName();
         }
-        if (doc.exists) {
-          final data = doc.data()!;
-          setState(() {
-            _currentUserRole = data['role'] ?? 'user';
-            _userPlan = data['planTier'] ?? 'free';
-            _assignedHotelId = data['managedHotelId'];
-
-            if (_currentUserRole == 'hoadmin' && _assignedHotelId != null) {
-              _selectedHotelId = _assignedHotelId;
-              _fetchAssignedHotelName();
-            } else if (widget.hotelId != null) {
-              _selectedHotelId = widget.hotelId;
-            }
-          });
+      } else {
+        // 2. FALLBACK: If hotelId is null, automatically find the hotel this admin owns
+        final user = FirebaseAuth.instance.currentUser;
+        if (user != null) {
+          final hotelRes = await HotelApiService().getHotels(adminId: user.uid);
+          if (hotelRes.isSuccess && hotelRes.data != null && hotelRes.data!.isNotEmpty) {
+            final hData = hotelRes.data![0];
+            _selectedHotelId = hData['id'] ?? hData['_id'];
+            _assignedHotelId = _selectedHotelId;
+            _assignedHotelName = hData['name'];
+          }
         }
-      } catch (e) {
-        debugPrint("Error fetching user data: $e");
       }
+    } catch (e) {
+      debugPrint("Error initializing room form: $e");
     }
 
+    if (mounted) {
+      setState(() {
+        _currentUserRole = 'hoadmin'; 
+        _userPlan = widget.parentPlanTier; 
+        _assignedHotelName ??= "My Hotel"; // 🔥 FIX: Forces text to update so it never says 'Loading...'
+      });
+    }
+
+    // 3. Load room data if editing, or kill the loading state
     if (widget.isEditMode) {
       await _loadRoomData();
     } else {
-      setState(() => _isInitLoading = false);
+      if (mounted) setState(() => _isInitLoading = false);
     }
   }
 
   Future<void> _fetchAssignedHotelName() async {
     if (_assignedHotelId == null) return;
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(_assignedHotelId)
-          .get();
-      if (doc.exists) {
-        setState(() => _assignedHotelName = doc.data()?['name']);
+      final response = await HotelApiService().getHotelById(_assignedHotelId!);
+      if (response.isSuccess && response.data != null) {
+        if (mounted) setState(() => _assignedHotelName = response.data!['name']);
       }
     } catch (e) {
-      debugPrint("Error hotel name: $e");
+      debugPrint("Error fetching hotel name: $e");
     }
   }
-
   Future<void> _loadRoomData() async {
     if (_selectedHotelId == null && widget.hotelId != null)
       _selectedHotelId = widget.hotelId;
@@ -196,33 +199,30 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
     }
 
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(_selectedHotelId)
-          .collection('rooms')
-          .doc(widget.roomId)
-          .get();
+      final response = await HotelApiService().getRoomById(widget.roomId!);
 
-      if (doc.exists && mounted) {
-        final data = doc.data()!;
+      if (response.isSuccess && response.data != null && mounted) {
+        final data = response.data!;
         _roomTypeController.text = data['roomTypeName'] ?? '';
         _descriptionController.text = data['description'] ?? '';
-        _maxOccupancyController.text = data['maxOccupancy'] ?? '';
-        _roomSizeController.text = data['roomSize'] ?? '';
+        _maxOccupancyController.text = (data['maxOccupancy'] ?? '').toString();
+        _roomSizeController.text = (data['roomSize'] ?? '').toString();
         _bedTypeController.text = data['bedType'] ?? '';
-        _priceController.text = (data['pricePerNight'] ?? 0.0).toString();
+        _priceController.text = (data['pricePerNight'] ?? data['basePrice'] ?? 0.0).toString();
         _discountPriceController.text = data['discountPrice'] != null
             ? data['discountPrice'].toString()
             : '';
         _taxesController.text = data['taxes'] ?? '';
         _numRoomsController.text = (data['numberOfRooms'] ?? 1).toString();
         _minStayController.text = (data['minStay'] ?? 1).toString();
-        _status = data['status'] ?? 'published'; // Load existing status
+        _status = data['status'] ?? data['inventoryStatus'] ?? 'published';
 
         if (data['policies'] is Map) {
           final policies = data['policies'] as Map<String, dynamic>;
           _smokingPolicy = policies['smoking'] ?? 'Non-Smoking';
           _cancellationPolicyController.text = policies['cancellation'] ?? '';
+        } else if (data['smokingPolicy'] != null) {
+          _smokingPolicy = data['smokingPolicy'];
         }
 
         if (data['features'] is Map) {
@@ -230,6 +230,10 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
           fetchedFeatures.forEach((key, value) {
             if (value == true) _selectedFeatures[key] = true;
           });
+        } else if (data['amenities'] is List) {
+          for (var a in (data['amenities'] as List)) {
+            _selectedFeatures[a.toString()] = true;
+          }
         }
 
         if (data['images'] is List) {
@@ -331,16 +335,14 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
   Future<void> _saveRoom({required String status}) async {
     setState(() => _isLoading = true);
     try {
-      final hotelRef =
-          FirebaseFirestore.instance.collection('hotels').doc(_selectedHotelId);
-
       final limits =
           PlanConfig.getLimits(PlanConfig.parseTier(widget.parentPlanTier));
 
       // ✅ STRICT ENFORCEMENT 1: Room Listing Limits
       if (!widget.isEditMode) {
-        final roomsSnapshot = await hotelRef.collection('rooms').count().get();
-        if (roomsSnapshot.count! >= limits.maxActiveListings) {
+        final roomsResponse = await HotelApiService().getRooms(_selectedHotelId!);
+        final roomsCount = roomsResponse.isSuccess && roomsResponse.data != null ? roomsResponse.data!.length : 0;
+        if (roomsCount >= limits.maxActiveListings) {
           setState(() => _isLoading = false);
           _showUpgradeDialog(
               "Room Limit Reached (${limits.maxActiveListings} Max)");
@@ -356,10 +358,8 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
         return;
       }
 
-      final collection = hotelRef.collection('rooms');
-      final roomRef =
-          widget.isEditMode ? collection.doc(widget.roomId) : collection.doc();
-      final List<String> imageUrls = await _uploadAndManageImages(roomRef.id);
+      final String imageFolderId = widget.isEditMode ? widget.roomId! : const Uuid().v4();
+      final List<String> imageUrls = await _uploadAndManageImages(imageFolderId);
 
       Map<String, bool> finalFeatures = {};
       _selectedFeatures.forEach((key, val) {
@@ -384,19 +384,22 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
         },
         'features': finalFeatures,
         'images': imageUrls,
-        'status': status, // NEW: Added status to data
+        'status': status,
         'videoUrl': _isPro ? _videoUrlController.text.trim() : null,
         'isFeatured': _isPro && _isFeatured,
         'planTier': widget.parentPlanTier,
         'planExpiryDate': widget.parentPlanExpiryDate,
-        'updatedAt': Timestamp.now(),
       };
 
+      ApiResponse response;
       if (!widget.isEditMode) {
-        roomData['createdAt'] = Timestamp.now();
-        await roomRef.set(roomData);
+        response = await HotelApiService().createRoom(_selectedHotelId!, roomData);
       } else {
-        await roomRef.update(roomData);
+        response = await HotelApiService().updateRoom(widget.roomId!, _selectedHotelId!, roomData);
+      }
+
+      if (!response.isSuccess) {
+        throw Exception(response.message);
       }
 
       if (mounted) {
@@ -723,7 +726,7 @@ class _AddEditRoomPageState extends State<AddEditRoomPage> {
           Text(widget.isEditMode ? "Editing Room In:" : "Adding Room To:",
               style:
                   GoogleFonts.poppins(fontSize: 12, color: Colors.grey[600])),
-          Text(_assignedHotelName ?? widget.hotelName ?? "Loading...",
+          Text(_assignedHotelName ?? widget.hotelName ?? "Unknown Hotel",
               style: GoogleFonts.poppins(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,

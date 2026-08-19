@@ -8,6 +8,28 @@ import 'package:guriup/src/features/hotels/models/booking_models.dart';
 import 'package:guriup/src/features/hotels/models/hotel_model.dart'; // Ensure correct path
 // import 'package:guriup/src/features/hotels/screens/hotelview.dart'; // Uncomment and fix path to your HotelDetailScreen
 import 'package:intl/intl.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
+
+/// Mock adapter to allow Hotel.fromFirestore() to parse API JSON Maps safely
+class FakeDocumentSnapshot implements DocumentSnapshot {
+  final Map<String, dynamic> _data;
+  FakeDocumentSnapshot(this._data);
+
+  @override
+  String get id => _data['_id'] ?? _data['id'] ?? '';
+  @override
+  Map<String, dynamic> data() => _data;
+  @override
+  bool get exists => true;
+  @override
+  dynamic get(Object field) => _data[field.toString()];
+  @override
+  dynamic operator [](Object field) => _data[field.toString()];
+  @override
+  SnapshotMetadata get metadata => throw UnimplementedError();
+  @override
+  DocumentReference get reference => throw UnimplementedError();
+}
 
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
@@ -52,12 +74,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
           final String currentUserId = authSnapshot.data!.uid;
 
-          return StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection('bookings')
-                .where('userId', isEqualTo: currentUserId)
-                .orderBy('createdAt', descending: true)
-                .snapshots(),
+          return FutureBuilder<ApiResponse<List<Map<String, dynamic>>>>(
+            future: HotelApiService().getBookings(userId: currentUserId),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return Center(
@@ -69,7 +87,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                     child: Text("Error: ${snapshot.error}",
                         style: GoogleFonts.poppins(color: Colors.red)));
               }
-              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              if (!snapshot.hasData || !snapshot.data!.isSuccess || snapshot.data!.data == null || snapshot.data!.data!.isEmpty) {
                 return Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -103,8 +121,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                 );
               }
 
-              final bookings = snapshot.data!.docs
-                  .map((doc) => Booking.fromFirestore(doc))
+              final bookings = snapshot.data!.data!
+                  .map((data) => Booking.fromFirestore(FakeDocumentSnapshot(data)))
                   .toList();
 
               return ListView.separated(
@@ -386,13 +404,12 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
   Future<void> _viewHotel() async {
     setState(() => _isLoadingHotel = true);
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.booking.hotelId)
-          .get();
-      if (!doc.exists) throw Exception("Hotel no longer exists.");
+      final response = await HotelApiService().getHotelById(widget.booking.hotelId);
+      if (!response.isSuccess || response.data == null) {
+        throw Exception("Hotel no longer exists.");
+      }
 
-      final hotel = Hotel.fromFirestore(doc);
+      final hotel = Hotel.fromFirestore(FakeDocumentSnapshot(response.data!));
 
       if (!mounted) return;
       // ✅ REPLACE WITH YOUR ACTUAL HOTEL DETAIL SCREEN ROUTE
@@ -439,13 +456,9 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
 
     setState(() => _isCancelling = true);
     try {
-      await FirebaseFirestore.instance
-          .collection('bookings')
-          .doc(widget.booking.id)
-          .update({
-        'status': 'cancelled',
-        'paymentStatus': 'cancelled',
-      });
+      final response = await HotelApiService().cancelBooking(widget.booking.id, widget.booking.hotelId);
+      if (!response.isSuccess) throw Exception(response.message);
+      
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text("Booking cancelled successfully."),

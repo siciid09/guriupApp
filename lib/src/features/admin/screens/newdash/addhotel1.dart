@@ -1,10 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:flutter/foundation.dart'; // ✅ ADDED: Required to check if app is running on Web
+import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 import 'package:guriup/src/features/admin/screens/newdash/subscription_screen.dart';
 import 'package:guriup/src/features/admin/screens/plans.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:guriup/src/features/widgets/location_selector_sheet.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
@@ -14,6 +19,7 @@ import 'package:google_fonts/google_fonts.dart';
 // --- IMPORTANT: Ensure this import points to the file you provided ---
 //import 'package:guriup/src/features/subscription/subscription_screen.dart';
 import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
 
 import 'subscription_provider.dart';
 
@@ -249,22 +255,18 @@ class _AddHotelPageState extends State<AddHotelPage> {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       try {
-        var doc = await FirebaseFirestore.instance
-            .collection('hotels')
-            .doc(user.uid)
-            .get();
-        if (!doc.exists) {
-          doc = await FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .get();
-        }
+        var data = await ApiService.getUserProfile(user.uid);
 
-        if (doc.exists) {
+        if (data != null) {
           setState(() {
-            _userRole = doc.data()?['role'] ?? doc.data()?['type'] ?? 'user';
-            _planExpiryDate =
-                (doc.data()?['planExpiryDate'] as Timestamp?)?.toDate();
+            _userRole = data['role'] ?? data['type'] ?? 'user';
+            if (data['planExpiryDate'] != null) {
+              if (data['planExpiryDate'] is Timestamp) {
+                _planExpiryDate = (data['planExpiryDate'] as Timestamp).toDate();
+              } else if (data['planExpiryDate'] is String) {
+                _planExpiryDate = DateTime.tryParse(data['planExpiryDate']);
+              }
+            }
           });
         }
       } catch (e) {
@@ -440,13 +442,9 @@ class _AddHotelPageState extends State<AddHotelPage> {
     final limits = subProvider.limits;
 
     try {
-      final existingHotels = await FirebaseFirestore.instance
-          .collection('hotels')
-          .where('hotelAdminId', isEqualTo: uid)
-          .count()
-          .get();
-
-      final currentCount = existingHotels.count ?? 0;
+      // Fetch hotels assigned to this user via API
+      final response = await HotelApiService().getHotels(adminId: uid);
+      final currentCount = response.isSuccess && response.data != null ? response.data!.length : 0;
 
       if (currentCount >= limits.maxActiveListings) {
         if (mounted) {
@@ -490,10 +488,7 @@ class _AddHotelPageState extends State<AddHotelPage> {
       if (user == null) throw Exception("User not logged in");
 
       // --- 1. ROLE AND PERMISSION LOGIC ---
-      final userDocRef =
-          FirebaseFirestore.instance.collection('users').doc(user.uid);
-      final userSnapshot = await userDocRef.get();
-      final userData = userSnapshot.data() ?? {};
+      final userData = await ApiService.getUserProfile(user.uid) ?? {};
       final String role = userData['role'] ?? 'user';
 
       // Logic Rule: Agent check
@@ -509,7 +504,7 @@ class _AddHotelPageState extends State<AddHotelPage> {
         }
       }
 
-      final hotelRef = FirebaseFirestore.instance.collection('hotels').doc();
+      final String newHotelId = const Uuid().v4();
 
       // --- 2. UPLOAD IMAGES (Optimized Parallel Upload) ---
       final List<String> imageUrls = await Future.wait(
@@ -517,7 +512,7 @@ class _AddHotelPageState extends State<AddHotelPage> {
           final storageRef = FirebaseStorage.instance
               .ref()
               .child('hotel_images')
-              .child(hotelRef.id)
+              .child(newHotelId)
               .child('${DateTime.now().toIso8601String()}_${imageFile.name}');
 
           // ✅ WEB-SAFE FIX: Use readAsBytes instead of dart:io File
@@ -541,55 +536,39 @@ class _AddHotelPageState extends State<AddHotelPage> {
       // If HoAdmin or User: Assigned to themselves.
       final String? assignedOwnerId = (role == 'admin') ? null : user.uid;
 
-      // --- 6. SAVE HOTEL ---
+      // --- 6. PREPARE PAYLOAD FOR API ---
       if (!mounted) return;
-      // ✅ Grab truth from the Global Provider
-      final subProvider =
-          Provider.of<SubscriptionProvider>(context, listen: false);
+      final subProvider = Provider.of<SubscriptionProvider>(context, listen: false);
 
-      await hotelRef.set({
+      final Map<String, dynamic> payload = {
         'name': _nameController.text.trim(),
         'slug': _slugController.text.trim().toLowerCase(),
         'type': _selectedHotelType,
         'description': _descriptionController.text.trim(),
-        'pricePerNight':
-            int.tryParse(_pricePerNightController.text.trim()) ?? 0,
+        'pricePerNight': int.tryParse(_pricePerNightController.text.trim()) ?? 0,
         'roomsCount': int.tryParse(_roomsCountController.text.trim()) ?? 0,
         'rating': _starRating.toDouble(),
         'images': imageUrls,
         'videoUrl': _isPro ? _videoUrlController.text.trim() : null,
-        'hasVideo': _isPro &&
-            _videoUrlController.text.trim().isNotEmpty, // ✅ For Reels filter
+        'hasVideo': _isPro && _videoUrlController.text.trim().isNotEmpty,
         'featured': false,
-        // ✅ SECURE PLAN SAVE: Reads directly from central state
         'planTier': context.read<SubscriptionProvider>().currentTier.name,
-        'planExpiryDate': _planExpiryDate,
+        'planExpiryDate': _planExpiryDate?.toIso8601String(),
         'isPro': _isPro,
         'isVerified': subProvider.limits.hasVerifiedBadge,
-        'createdAt': Timestamp.now(),
-
-        // Ownership Logic Fields
-        'ownerId': assignedOwnerId,
-        'hotelAdminId': assignedOwnerId,
-
-        // ✅ UNLOCKED MAP DATA
         'location': {
           'city': _cityController.text.trim(),
           'area': _areaController.text.trim(),
-          'coordinates': coordinates,
           'latDisplay': _latController.text,
           'lngDisplay': _lonController.text,
         },
-
         'amenities': _isPro ? savedAmenities : {},
-
         'contact': {
           'phoneCall': _phoneCallController.text.trim(),
           'phoneWhatsapp': _phoneWhatsappController.text.trim(),
           'phoneManager': _phoneManagerController.text.trim(),
           'website': _websiteController.text.trim(),
         },
-
         'policies': {
           'checkInTime': _checkInTimeController.text.trim(),
           'checkOutTime': _checkOutTimeController.text.trim(),
@@ -597,25 +576,13 @@ class _AddHotelPageState extends State<AddHotelPage> {
           'paymentMethods': _paymentMethods.join(', '),
           'paymentMethodsList': _paymentMethods,
         },
-      });
+      };
 
-      // --- 7. UPDATE USER PROFILE (Logic Based) ---
-      // If user is Admin: Do nothing to their profile.
-      // If user is Agent: (Caught above).
-      // If user is HoAdmin or Normal User: Assign hotel.
+      // ✅ Send via HotelApiService
+      final response = await HotelApiService().createHotel(payload);
 
-      if (role != 'admin') {
-        Map<String, dynamic> userUpdates = {
-          'managedHotelId': hotelRef.id,
-          'isHotelOwner': true,
-        };
-
-        // Promote normal user to 'hoadmin'
-        if (role != 'hoadmin') {
-          userUpdates['role'] = 'hoadmin';
-        }
-
-        await userDocRef.update(userUpdates);
+      if (!response.isSuccess) {
+        throw Exception(response.message);
       }
 
       if (mounted) {
@@ -833,11 +800,17 @@ class _AddHotelPageState extends State<AddHotelPage> {
                                 children: [
                                   ClipRRect(
                                       borderRadius: BorderRadius.circular(12),
-                                      child: Image.file(
-                                          File(_selectedImages[index].path),
-                                          width: 110,
-                                          height: 110,
-                                          fit: BoxFit.cover)),
+                                      child: kIsWeb 
+                                          ? Image.network(
+                                              _selectedImages[index].path,
+                                              width: 110,
+                                              height: 110,
+                                              fit: BoxFit.cover)
+                                          : Image.file(
+                                              File(_selectedImages[index].path),
+                                              width: 110,
+                                              height: 110,
+                                              fit: BoxFit.cover)),
                                   Positioned(
                                       top: -5,
                                       right: -5,
@@ -1250,6 +1223,7 @@ class _MapPickerScreenState extends State<_MapPickerScreen> {
               },
       ),
       floatingActionButton: FloatingActionButton(
+          heroTag: 'map_picker_location_fab', // ✅ DEEP FIX: Prevents Hero tag collision crash
           backgroundColor: Colors.white,
           onPressed: _getCurrentLocation,
           child: const Icon(Icons.my_location, color: Colors.black)),

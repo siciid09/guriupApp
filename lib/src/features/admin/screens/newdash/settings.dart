@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // TODO: Make sure this import points to your main entry/wrapper widget
@@ -64,18 +65,15 @@ class SettingsPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           _SectionHeader(title: "Account"),
-          FutureBuilder<DocumentSnapshot>(
-              future: FirebaseFirestore.instance
-                  .collection('users')
-                  .doc(currentUser?.uid)
-                  .get(),
+          FutureBuilder<Map<String, dynamic>?>(
+              future: ApiService.getUserProfile(currentUser?.uid ?? ''),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Card(
                       child: ListTile(title: Text("Loading profile...")));
                 }
 
-                final userData = snapshot.data?.data() as Map<String, dynamic>?;
+                final userData = snapshot.data;
                 final name = userData?['name'] ??
                     currentUser?.displayName ??
                     "Admin User";

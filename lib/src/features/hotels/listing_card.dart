@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:guriup/src/core/language_provider.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:provider/provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -87,42 +88,45 @@ class _ListingCardState extends State<ListingCard> {
     _fetchOwnerData(); // Fetch exactly ONCE when the card is created
   }
 
-  Future<void> _fetchOwnerData() async {
+ Future<void> _fetchOwnerData() async {
     if (widget.ownerId == null || widget.ownerId!.trim().isEmpty) return;
 
     try {
-      // PRIORITY 1: agents collection (business profile)
-      var doc = await FirebaseFirestore.instance
-          .collection('agents')
-          .doc(widget.ownerId!.trim())
-          .get();
-
-      // PRIORITY 2: users collection (auth fallback)
-      if (!doc.exists) {
-        doc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(widget.ownerId!.trim())
-            .get();
+      // PRIORITY 1: Fetch from API (agents endpoint)
+      final agentData = await ApiService.getAgent(widget.ownerId!.trim());
+      
+      if (agentData != null && agentData['agent'] != null) {
+        final data = agentData['agent'];
+        if (mounted) {
+          setState(() {
+            _isProUser = (data['planTier'] ?? 'free') != 'free';
+            if (widget.isProperty) {
+              _displayName = data['businessName'] ?? data['agencyName'] ?? widget.title;
+            } else {
+              _displayName = data['hotelName'] ?? data['name'] ?? widget.title;
+            }
+          });
+        }
+        return; // Exit if agent was found successfully
       }
 
-      if (mounted && doc.exists) {
-        final data = doc.data() as Map<String, dynamic>;
+      // PRIORITY 2: Fallback to User profile via API
+      final userData = await ApiService.getUserProfile(widget.ownerId!.trim());
+      
+      if (mounted && userData != null) {
         setState(() {
-          // ✅ Pure Plan Logic: Unified multi-tier check
-          _isProUser = (data['planTier'] ?? 'free') != 'free';
+          _isProUser = (userData['planTier'] ?? 'free') != 'free';
           if (widget.isProperty) {
-            _displayName =
-                data['businessName'] ?? data['agencyName'] ?? widget.title;
+            _displayName = userData['businessName'] ?? userData['agencyName'] ?? widget.title;
           } else {
-            _displayName = data['hotelName'] ?? data['name'] ?? widget.title;
+            _displayName = userData['hotelName'] ?? userData['name'] ?? widget.title;
           }
         });
       }
     } catch (e) {
-      debugPrint("Error fetching owner: $e");
+      debugPrint("Error fetching owner via API: $e");
     }
   }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -137,16 +141,10 @@ class _ListingCardState extends State<ListingCard> {
       child: Container(
         margin: const EdgeInsets.only(bottom: 16),
         decoration: BoxDecoration(
-          color: isDarkMode
-              ? const Color(0xFF1C1C1E)
-              : Colors.white, // ✅ EXPLICIT DYNAMIC CARD COLOR
+          color: theme.cardColor,
           borderRadius: BorderRadius.circular(20),
-          // ✅ UPGRADED PREMIUM VISUAL HIERARCHY
-          border: _isProUser
-              ? Border.all(color: Colors.amber.shade400, width: 2.0)
-              : Border.all(
-                  color: isDarkMode ? Colors.white10 : Colors.transparent,
-                  width: 0.5),
+          // Removed outer border entirely to stop full card stroke!
+          border: Border.all(color: Colors.transparent, width: 0),
           boxShadow: [
             if (!isDarkMode)
               BoxShadow(

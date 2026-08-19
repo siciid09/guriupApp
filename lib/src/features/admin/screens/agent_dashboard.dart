@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:ui';
+///mport 'package:guriup/src/features/chat/chat_screen.dart';
+import 'package:guriup/src/features/propert/models/property_model.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -924,10 +926,10 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen> {
             .child('agent_profiles/${currentUser!.uid}/$fieldKey.jpg');
         await ref.putFile(File(croppedFile.path));
         final downloadUrl = await ref.getDownloadURL();
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(currentUser!.uid)
-            .update({fieldKey: downloadUrl});
+        await ApiService.updateUserProfile({
+          'id': currentUser!.uid,
+          fieldKey: downloadUrl,
+        });
         await _fetchCompleteAgentData();
         if (mounted)
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -976,10 +978,8 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen> {
   Future<void> _updateAgentProfile() async {
     if (currentUser == null) return;
     try {
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(currentUser!.uid)
-          .update({
+      await ApiService.updateUserProfile({
+        'id': currentUser!.uid,
         'name': _nameCtrl.text.trim(),
         'bio': _bioCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
@@ -1238,11 +1238,16 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen> {
   }
 
   Widget _buildPropertyDetailCard(String? id, String? name) {
-    return FutureBuilder<DocumentSnapshot>(
-      future: FirebaseFirestore.instance.collection('property').doc(id).get(),
+    return FutureBuilder<Property?>(
+      future: id != null ? ApiService.getPropertyById(id) : Future.value(null),
       builder: (context, snap) {
-        final data = snap.data?.data() as Map<String, dynamic>?;
-        final img = (data?['images'] as List?)?.first;
+        final property = snap.data;
+        final img = (property != null && property.images.isNotEmpty) ? property.images.first : null;
+        
+        final city = (property?.location != null && property!.location.containsKey('city')) 
+            ? property.location['city'] 
+            : "Somaliland";
+
         return Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -1267,7 +1272,7 @@ class _AgentDashboardScreenState extends State<AgentDashboardScreen> {
                     Text(name ?? "Property",
                         style: GoogleFonts.plusJakartaSans(
                             fontWeight: FontWeight.w700, fontSize: 14)),
-                    Text(data?['location']?['city'] ?? "Somaliland",
+                    Text(city,
                         style:
                             const TextStyle(fontSize: 11, color: Colors.grey))
                   ]))

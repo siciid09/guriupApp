@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:guriup/src/core/language_provider.dart'; // For translations
+import 'package:guriup/src/core/services/hotel_api_service.dart';
 
 // IMPORTANT: Update these imports to match your actual file structure
 import 'package:guriup/src/features/admin/screens/newdash/edithotel1.dart';
@@ -12,6 +13,7 @@ import 'package:guriup/src/features/admin/screens/newdash/add_edit_room.dart';
 import 'package:guriup/src/features/admin/screens/newdash/hotel_settings.dart';
 import 'package:guriup/src/features/admin/screens/newdash/restaurantman.dart';
 import 'package:guriup/src/features/admin/screens/newdash/roomsman.dart';
+import 'package:guriup/src/features/hotels/api_service.dart';
 
 class HotelAdminProfileScreen extends StatefulWidget {
   final String hotelId;
@@ -41,10 +43,13 @@ class _HotelAdminProfileScreenState extends State<HotelAdminProfileScreen> {
   Future<void> _toggleArchive(bool value) async {
     setState(() => _isArchived = value);
     try {
-      await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .update({'isArchived': value});
+      // ✅ Update via API
+      final response = await HotelApiService().updateHotel(
+        widget.hotelId, 
+        {'isArchived': value}
+      );
+
+      if (!response.isSuccess) throw Exception(response.message);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -87,78 +92,42 @@ class _HotelAdminProfileScreenState extends State<HotelAdminProfileScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      final db = FirebaseFirestore.instance;
-      final hotelRef = db.collection('hotels').doc(widget.hotelId);
-      final batch = db.batch();
+      // 1. Let the Backend API handle the heavy cascading database deletion
+      final apiResponse = await HotelApiService().deleteHotel(widget.hotelId);
+      if (!apiResponse.isSuccess) throw Exception(apiResponse.message);
 
-      // 1. Delete Hotel Images from Storage safely (checking for nulls)
+      // 2. Delete Hotel Images from Storage safely (checking for nulls)
       List<dynamic> hotelImages = widget.hotelData['images'] ?? [];
       for (var img in hotelImages) {
         if (img != null) await _deleteImageSafely(img.toString());
       }
+      
+      // Note: Room and Restaurant images should ideally be cleared by the backend 
+      // or a dedicated cloud function to prevent frontend blocking.
 
-      // 2. Fetch & Delete Rooms (Images + Docs)
-      final roomsSnap = await hotelRef.collection('rooms').get();
-      for (var doc in roomsSnap.docs) {
-        List<dynamic> roomImages = doc.data()['images'] ?? [];
-        for (var img in roomImages) {
-          if (img != null) await _deleteImageSafely(img.toString());
-        }
-        batch.delete(doc.reference);
-      }
-
-      // 3. Fetch & Delete Restaurants (Images + Docs)
-      final restSnap = await hotelRef.collection('restaurants').get();
-      for (var doc in restSnap.docs) {
-        List<dynamic> restImages = doc.data()['images'] ?? [];
-        for (var img in restImages) {
-          if (img != null) await _deleteImageSafely(img.toString());
-        }
-        batch.delete(doc.reference);
-      }
-
-      // 4. Delete associated Bookings (Fixed Cascade Target)
-      final bookingsSnap = await db
-          .collection('bookings')
-          .where('hotelId', isEqualTo: widget.hotelId)
-          .get();
-      for (var doc in bookingsSnap.docs) {
-        batch.delete(doc.reference);
-      }
-
-      // 5. Delete associated Subscription History (Clears upgrade logs)
-      final subSnap = await db
-          .collection('subscription_history')
-          .where('userId', isEqualTo: widget.hotelId)
-          .get();
-      for (var doc in subSnap.docs) {
-        batch.delete(doc.reference);
-      }
-
-      // 6. Revert Admin & Owner Roles back to normal user and remove Premium limits
+      // 6. Revert Admin & Owner Roles back to normal user and remove Premium limits via API
       final Map<String, dynamic> userResetData = {
-        'managedHotelId': FieldValue.delete(),
-        'isHotelOwner': FieldValue.delete(),
+        'managedHotelId': null,
+        'isHotelOwner': false,
         'role': 'user',
         'planTier': 'free',
-        'planExpiryDate': FieldValue.delete(),
+        'planExpiryDate': null,
         'isVerified': false,
       };
 
       final String? ownerId = widget.hotelData['ownerId'];
       final String? adminId = widget.hotelData['hotelAdminId'];
 
-      // Use SetOptions(merge: true) to safely delete fields even if the doc is missing other data
       if (ownerId != null) {
-        batch.set(db.collection('users').doc(ownerId), userResetData, SetOptions(merge: true));
+        await ApiService.updateUserProfile({'id': ownerId, ...userResetData});
       }
       if (adminId != null && adminId != ownerId) {
-        batch.set(db.collection('users').doc(adminId), userResetData, SetOptions(merge: true));
+        await ApiService.updateUserProfile({'id': adminId, ...userResetData});
       }
-
-      // 7. Finally, delete the main hotel document
-      batch.delete(hotelRef);
-      await batch.commit();
+      
+      // 7. Finally, delete the main hotel document via API
+      final response = await HotelApiService().deleteHotel(widget.hotelId);
+      if (!response.isSuccess) throw Exception(response.message);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
