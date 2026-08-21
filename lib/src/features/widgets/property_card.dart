@@ -1,6 +1,6 @@
 // lib/src/features/widgets/property_card.dart
 
-import 'dart:ui'; // ✅ ADDED for Glassmorphism
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/hotels/api_service.dart';
@@ -29,7 +29,7 @@ class PropertyCard extends StatelessWidget {
       builder: (ctx) => Container(
         padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(context).padding.bottom + 24),
         decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor, // ✅ MODERNIZED DYNAMIC BG
+          color: theme.scaffoldBackgroundColor,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
         ),
         child: Column(
@@ -96,7 +96,7 @@ class PropertyCard extends StatelessWidget {
                   style: GoogleFonts.poppins(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
-                    fontSize: 15
+                    fontSize: 15,
                   ),
                 ),
               ),
@@ -120,6 +120,7 @@ class PropertyCard extends StatelessWidget {
     final theme = Theme.of(context);
     final isDarkMode = theme.brightness == Brightness.dark;
     final textColor = isDarkMode ? Colors.white : Colors.black87;
+
     final bool isRented = property.status.toLowerCase() == 'rented_out' ||
         property.status.toLowerCase() == 'rented';
     final bool hasValidDiscount = property.hasValidDiscount;
@@ -137,12 +138,9 @@ class PropertyCard extends StatelessWidget {
 
         if (snapshot.hasData && snapshot.data != null) {
           final liveData = snapshot.data!;
-          final livePlan =
-              (liveData['planTier'] ?? 'free').toString().toLowerCase();
-
+          final livePlan = (liveData['planTier'] ?? 'free').toString().toLowerCase();
           final isPremium = livePlan != 'free';
-          final isLiveManuallyVerified = liveData['isVerified'] == true ||
-              liveData['agentVerified'] == true;
+          final isLiveManuallyVerified = liveData['isVerified'] == true || liveData['agentVerified'] == true;
 
           isPro = isPremium || isLiveManuallyVerified;
           displayAgentName = liveData['businessName'] ??
@@ -153,7 +151,7 @@ class PropertyCard extends StatelessWidget {
 
         final bool showWatermark = !isPro;
 
-        return GestureDetector(
+        return _BouncingCard(
           onTap: () {
             if (isRented) return;
             Navigator.of(context).push(
@@ -163,299 +161,216 @@ class PropertyCard extends StatelessWidget {
             );
           },
           child: Container(
-            width: double.infinity, 
-            height: 350, // ✅ Increased height to safely fit the stacked price and CTA button
+            height: 280, // ✅ STRICT HEIGHT: Completely prevents the RenderFlex crash!
+            width: double.infinity,
             decoration: BoxDecoration(
               color: theme.cardColor,
-              borderRadius: BorderRadius.circular(24), // ✅ Modern Apple radius
+              borderRadius: BorderRadius.circular(24),
               border: isPro
-                  ? Border.all(color: theme.primaryColor.withOpacity(0.5), width: 1.5)
+                  ? Border.all(color: theme.primaryColor, width: 1.5)
                   : Border.all(color: isDarkMode ? Colors.white10 : Colors.black.withOpacity(0.05), width: 1.0),
               boxShadow: [
                 BoxShadow(
                   color: isPro
                       ? theme.primaryColor.withOpacity(0.15)
                       : (isDarkMode ? Colors.transparent : Colors.black.withOpacity(0.04)),
-                  blurRadius: isPro ? 15 : 12,
-                  offset: const Offset(0, 6),
+                  blurRadius: 15,
+                  offset: const Offset(0, 5),
                 ),
               ],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // --- TOP IMAGE SECTION ---
-                Stack(
-                  children: [
-                    Hero(
-                      tag: 'image_${property.id}_${math.Random().nextInt(10000)}',
-                      child: ClipRRect(
-                        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                        child: SizedBox(
-                          height: 135, // ✅ Slightly taller for elegance
-                          width: double.infinity,
-                          child: Stack(
-                            fit: StackFit.expand,
+                // --- TOP IMAGE SECTION (45%) ---
+                Expanded(
+                  flex: 45,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Hero(
+                        tag: 'image_${property.id}_${math.Random().nextInt(10000)}',
+                        child: ClipRRect(
+                          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                          child: CachedNetworkImage(
+                            imageUrl: property.images.isNotEmpty
+                                ? property.images.first
+                                : 'https://placehold.co/600x400/grey/white?text=No+Image',
+                            fit: BoxFit.cover,
+                            memCacheWidth: 400,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                          gradient: LinearGradient(
+                            colors: [
+                              Colors.black.withOpacity(0.4),
+                              Colors.transparent,
+                              Colors.black.withOpacity(0.5),
+                            ],
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                          ),
+                        ),
+                      ),
+                      if (showWatermark)
+                        Center(
+                          child: Transform.rotate(
+                            angle: -math.pi / 4,
+                            child: Text(
+                              "GuriUp.com",
+                              style: GoogleFonts.poppins(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white.withOpacity(0.27),
+                                letterSpacing: 2,
+                              ),
+                            ),
+                          ),
+                        ),
+
+                      // TOP-LEFT TAG: FEATURED / UNVERIFIED
+                      Positioned(
+                        top: 10,
+                        left: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: isPro ? theme.primaryColor : Colors.black87,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              CachedNetworkImage(
-                                imageUrl: property.images.isNotEmpty
-                                    ? property.images.first
-                                    : 'https://placehold.co/600x400/grey/white?text=No+Image',
-                                fit: BoxFit.cover,
-                                memCacheWidth: 400, // Optimized
-                              ),
-                              // ✅ Gradient overlay for text readability
-                              Container(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [
-                                      Colors.black.withOpacity(0.4),
-                                      Colors.transparent,
-                                      Colors.black.withOpacity(0.6),
-                                    ],
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                  ),
+                              if (isPro) ...[
+                                const Icon(Icons.star_rounded, color: Colors.white, size: 10),
+                                const SizedBox(width: 4),
+                              ],
+                              Text(
+                                isPro ? "FEATURED" : "UNVERIFIED",
+                                style: GoogleFonts.poppins(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
                                 ),
                               ),
-                              if (showWatermark)
-                                Center(
-                                  child: Transform.rotate(
-                                    angle: -math.pi / 4,
-                                    child: Text(
-                                      "GuriUp.com",
-                                      style: GoogleFonts.poppins(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w900,
-                                        color: Colors.white.withOpacity(0.27),
-                                        letterSpacing: 2,
-                                      ),
-                                    ),
-                                  ),
-                                ),
                             ],
                           ),
                         ),
                       ),
-                    ),
 
-                    // ✅ GLASSMORPHISM FEATURED TAG
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: isPro ? theme.primaryColor.withOpacity(0.85) : Colors.black.withOpacity(0.5),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.white.withOpacity(0.2)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (isPro) ...[
-                                  const Icon(Icons.star_rounded, color: Colors.white, size: 10),
-                                  const SizedBox(width: 2),
-                                ],
-                                Text(
-                                  isPro ? "FEATURED" : "UNVERIFIED",
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 8, 
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.white,
-                                    letterSpacing: isPro ? 1.0 : 0,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // ✅ GLASSMORPHISM RENT / SALE & TYPE TAG
-                    Positioned(
-                      bottom: 10,
-                      left: 10,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withOpacity(0.6),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.white.withOpacity(0.2)),
-                                ),
-                                child: Text(
-                                  property.isForSale ? 'FOR SALE' : 'FOR RENT',
-                                  style: GoogleFonts.poppins(
-                                    color: Colors.white,
-                                    fontSize: 8, 
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: theme.primaryColor.withOpacity(0.85),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: Colors.white.withOpacity(0.2)),
-                                ),
-                                child: Text(
-                                  property.type.toUpperCase(),
-                                  style: GoogleFonts.poppins(
-                                    color: Colors.white,
-                                    fontSize: 8, 
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // ✅ GLASSMORPHISM FAVORITE BUTTON
-                    Positioned(
-                      top: 10,
-                      right: 10,
-                      child: Consumer<FavoriteProvider>(
-                        builder: (context, favoriteProvider, child) {
-                          final isFavorited = favoriteProvider.isFavorited(property.id);
-                          return GestureDetector(
-                            onTap: () {
-                              final user = FirebaseAuth.instance.currentUser;
-                              if (user == null) {
-                                _showGuestLoginSheet(context);
-                              } else {
-                                favoriteProvider.toggleFavorite(property.id);
-                              }
-                            },
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: BackdropFilter(
-                                filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                                child: Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.85),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white.withOpacity(0.5)),
-                                  ),
-                                  child: Icon(
-                                    isFavorited ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                    color: isFavorited ? Colors.red : theme.primaryColor,
-                                    size: 16, 
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-
-                // --- BOTTOM INFO SECTION (BREATHABLE DESIGN) ---
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14), 
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        // Title & Location
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              property.title,
-                              style: GoogleFonts.poppins(
-                                color: textColor, 
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14, 
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 2),
-                            Row(
-                              children: [
-                                Icon(Icons.location_on_rounded, color: Colors.grey[500], size: 12),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    "${property.area}, ${property.city}",
-                                    style: GoogleFonts.poppins(
-                                      color: Colors.grey[500],
-                                      fontSize: 11, 
-                                      fontWeight: FontWeight.w500
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-
-                        // ✅ MODERN FEATURE PILLS
-                        Row(
-                          children: property.featuresForUI.take(2).map((feature) {
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 6.0),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: isDarkMode ? Colors.grey[800] : Colors.grey[100],
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(feature['icon'], size: 12, color: theme.primaryColor),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      feature['label'],
-                                      style: GoogleFonts.poppins(
-                                        fontSize: 10,
-                                        color: textColor, 
-                                        fontWeight: FontWeight.w500
-                                      ),
-                                    ),
-                                  ],
+                      // TOP-RIGHT: FAVORITE BUTTON
+                      Positioned(
+                        top: 10,
+                        right: 10,
+                        child: Consumer<FavoriteProvider>(
+                          builder: (context, favoriteProvider, child) {
+                            final isFavorited = favoriteProvider.isFavorited(property.id);
+                            return GestureDetector(
+                              onTap: () {
+                                final user = FirebaseAuth.instance.currentUser;
+                                if (user == null) {
+                                  _showGuestLoginSheet(context);
+                                } else {
+                                  favoriteProvider.toggleFavorite(property.id);
+                                }
+                              },
+                              child: CircleAvatar(
+                                radius: 14,
+                                backgroundColor: Colors.white,
+                                child: Icon(
+                                  isFavorited ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                  color: isFavorited ? Colors.red : theme.primaryColor,
+                                  size: 16,
                                 ),
                               ),
                             );
-                          }).toList(),
+                          },
                         ),
+                      ),
+                    ],
+                  ),
+                ),
 
-                        // Agent Info
+                // --- BOTTOM CONTENT SECTION (55%) ---
+                Expanded(
+                  flex: 55,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10), // ✅ Tighter edge padding
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Title
+                        Text(
+                          property.title,
+                          style: GoogleFonts.poppins(
+                            color: textColor,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2), // ✅ Tighter gap
+
+                        // Location
+                        Row(
+                          children: [
+                            Icon(Icons.location_on, color: Colors.grey[500], size: 12),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                "${property.area}, ${property.city}",
+                                style: GoogleFonts.poppins(
+                                  color: Colors.grey[500],
+                                  fontSize: 11,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6), // ✅ Tighter gap
+
+                        // Multiple Feature Pills (e.g. Beds & Baths)
+                        if (property.featuresForUI.isNotEmpty) ...[
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: property.featuresForUI.take(2).map((f) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: isDarkMode ? Colors.grey[800] : Colors.grey[100],
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(f['icon'], size: 12, color: theme.primaryColor),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    f['label'],
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 10,
+                                      color: textColor,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )).toList(),
+                          ),
+                          const SizedBox(height: 6), // ✅ Tighter gap
+                        ],
+
+                        // Agent Row
                         Row(
                           children: [
                             CircleAvatar(
-                              radius: 9, 
+                              radius: 9,
                               backgroundColor: isDarkMode ? Colors.grey[800] : Colors.grey[200],
                               backgroundImage: (property.agentPhoto != null && property.agentPhoto!.trim().isNotEmpty)
                                   ? NetworkImage(property.agentPhoto!)
@@ -467,11 +382,11 @@ class PropertyCard extends StatelessWidget {
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                displayAgentName,
+                                displayAgentName.toUpperCase(),
                                 style: GoogleFonts.poppins(
                                   fontWeight: FontWeight.bold,
-                                  fontSize: 10, 
-                                  color: textColor, 
+                                  fontSize: 9,
+                                  color: textColor,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -482,47 +397,95 @@ class PropertyCard extends StatelessWidget {
                               const Icon(Icons.verified, size: 12, color: Colors.blue),
                           ],
                         ),
+                        
+                        const Spacer(), // ✅ FORCES TAGS, PRICE AND BUTTON TO THE ABSOLUTE BOTTOM
 
-                        // ✅ COMPACT PRICE & BUTTON (STACKED VERTICALLY)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        // LISTING STATUS & TYPE BADGES (Directly above the price)
+                        Row(
                           children: [
-                            // Price Section
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: theme.primaryColor.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                               child: Text(
-                                property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', ''),
+                                property.isForSale ? 'For Sale' : 'For Rent',
+                                style: GoogleFonts.poppins(color: theme.primaryColor, fontSize: 9, fontWeight: FontWeight.w800, letterSpacing: 0.5),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: (property.status.toLowerCase() == 'available' || property.status.toLowerCase() == 'published') 
+                                    ? Colors.green.withOpacity(0.1) 
+                                    : Colors.orange.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                (property.status.toLowerCase() == 'published' || property.status.toLowerCase() == 'active') 
+                                    ? 'Available' 
+                                    : property.status.toUpperCase().replaceAll('_', ' '),
                                 style: GoogleFonts.poppins(
-                                  color: theme.primaryColor,
-                                  fontSize: 15, // Smaller font as requested
-                                  fontWeight: FontWeight.w900,
-                                  height: 1.0,
+                                  color: (property.status.toLowerCase() == 'available' || property.status.toLowerCase() == 'published') 
+                                      ? Colors.green[700] 
+                                      : Colors.orange[700], 
+                                  fontSize: 9, 
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5
                                 ),
                               ),
                             ),
-                            if (hasValidDiscount)
-                              Text(
-                                property.originalPriceDisplay,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 10, 
-                                  decoration: TextDecoration.lineThrough,
-                                  color: Colors.grey[500],
-                                  height: 1.2,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                          ],
+                        ),
+                        const SizedBox(height: 6), // Tight space before price
+
+                        // Price & CTA Button
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      property.displayPrice.replaceAll('/ night', ''),
+                                      style: GoogleFonts.poppins(
+                                        color: theme.primaryColor,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w900,
+                                        height: 1.0,
+                                      ),
+                                    ),
+                                  ),
+                                  if (hasValidDiscount) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      property.originalPriceDisplay,
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 10,
+                                        decoration: TextDecoration.lineThrough,
+                                        color: Colors.grey[500],
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ]
+                                ],
                               ),
-                            const SizedBox(height: 6),
-                            
-                            // Button Section (Moved below price, smaller width)
+                            ),
+                            const SizedBox(width: 8),
                             if (isRented)
                               Container(
-                                width: 90, // Keeping it small (~30%)
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                height: 28,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
                                 decoration: BoxDecoration(
                                   color: Colors.red.withOpacity(0.1),
                                   border: Border.all(color: Colors.red.withOpacity(0.3)),
-                                  borderRadius: BorderRadius.circular(10),
+                                  borderRadius: BorderRadius.circular(14),
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
@@ -530,13 +493,13 @@ class PropertyCard extends StatelessWidget {
                                   style: GoogleFonts.poppins(
                                     fontWeight: FontWeight.bold,
                                     color: Colors.red,
-                                    fontSize: 10,
+                                    fontSize: 11,
                                   ),
                                 ),
                               )
                             else
                               SizedBox(
-                                width: 90, // Small width (~30% relative)
+                                height: 28,
                                 child: ElevatedButton(
                                   onPressed: () {
                                     Navigator.of(context).push(
@@ -548,9 +511,8 @@ class PropertyCard extends StatelessWidget {
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: theme.primaryColor,
                                     elevation: 0,
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), // Modern Soft Corners
-                                    padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 6), 
-                                    minimumSize: Size.zero,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), // ✅ Modern Pill Shape
+                                    padding: const EdgeInsets.symmetric(horizontal: 16),
                                   ),
                                   child: Text(
                                     property.isForSale
@@ -558,9 +520,8 @@ class PropertyCard extends StatelessWidget {
                                         : context.tr('rent') ?? 'Rent',
                                     style: GoogleFonts.poppins(
                                       color: Colors.white,
-                                      fontSize: 11, 
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 0.5,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
                                 ),
@@ -576,6 +537,51 @@ class PropertyCard extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _BouncingCard extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+  const _BouncingCard({required this.child, required this.onTap});
+
+  @override
+  State<_BouncingCard> createState() => _BouncingCardState();
+}
+
+class _BouncingCardState extends State<_BouncingCard>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _scaleAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 100));
+    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.96)
+        .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => _controller.forward(),
+      onTapUp: (_) {
+        _controller.reverse();
+        widget.onTap();
+      },
+      onTapCancel: () => _controller.reverse(),
+      child: ScaleTransition(
+        scale: _scaleAnimation,
+        child: widget.child,
+      ),
     );
   }
 }

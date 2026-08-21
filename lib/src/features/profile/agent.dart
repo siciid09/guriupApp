@@ -44,10 +44,20 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
 
   Future<void> _fetchAgentDetails() async {
     try {
-      // ✅ Fetch Agent Data from Supabase API
-      final agentData = await ApiService.getAgent(widget.agentId);
+      // ✅ Fetch Agent Data with nested unwrap protection
+      final rawData = await ApiService.getAgent(widget.agentId);
+      Map<String, dynamic>? agentData;
 
-      // ✅ Fetch Agent Properties from Supabase API
+      if (rawData != null && rawData['agent'] != null && rawData['agent'] is Map) {
+        agentData = Map<String, dynamic>.from(rawData['agent']);
+      } else if (rawData != null) {
+        agentData = Map<String, dynamic>.from(rawData);
+      } else {
+        // Fallback to user profile if not in agent table
+        agentData = await ApiService.getUserProfile(widget.agentId);
+      }
+
+      // ✅ Fetch Agent Properties
       final props = await ApiService.getProperties(agentId: widget.agentId);
 
       if (mounted) {
@@ -190,9 +200,14 @@ class _AgentProfileScreenState extends State<AgentProfileScreen> {
     }
 
     final data = _agentData!;
-    final String name = data['name'] ?? context.tr('agent_fallback');
-    final String? photoUrl = data['photoUrl'];
-    final String? coverUrl = data['coverPhoto'];
+    final String name = data['agencyName'] ??
+        data['businessName'] ??
+        data['name'] ??
+        data['fullName'] ??
+        context.tr('agent_fallback') ??
+        'Agent';
+    final String? photoUrl = data['photoUrl'] ?? data['profileImageUrl'] ?? data['avatar'];
+    final String? coverUrl = data['coverPhoto'] ?? data['coverPhotoUrl'] ?? data['coverImageUrl'];
     final String bio = data['bio'] ??
         data['description'] ??
         context.tr('no_bio'); // ✅ Localized

@@ -708,10 +708,8 @@ class Home2State extends State<Home2>
         future: _slideshowFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const SizedBox(
-              height: 200,
-              child: Center(child: CircularProgressIndicator()),
-            );
+            // ✅ REPLACED: Spinner changed to skeleton loader
+            return const SkeletonSlideshow();
           }
           if (!snapshot.hasData || snapshot.data!.isEmpty) {
             return const SizedBox.shrink();
@@ -772,28 +770,39 @@ class Home2State extends State<Home2>
                         },
                         child: Container(
                           margin: const EdgeInsets.symmetric(horizontal: 20),
+                          padding: const EdgeInsets.all(4), // ✅ Creates the gap between the stroke and image
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            image: DecorationImage(
-                              image: CachedNetworkImageProvider(
-                                prop.images.isNotEmpty ? prop.images.first : '',
-                                maxWidth:
-                                    400, // ✅ FIXED: Compresses RAM footprint for the slideshow
-                              ),
-                              fit: BoxFit.cover,
+                            color: theme.cardColor,
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(
+                              color: theme.primaryColor, // ✅ The Blue Stroke
+                              width: 2.0,
                             ),
                             boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.1),
-                                blurRadius: 10,
-                                offset: const Offset(0, 5),
-                              ),
+                              if (theme.brightness == Brightness.light)
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.1),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 5),
+                                ),
                             ],
                           ),
-                          // Dark Gradient overlay for text readability
                           child: Container(
                             decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(18),
+                              image: DecorationImage(
+                                image: CachedNetworkImageProvider(
+                                  prop.images.isNotEmpty ? prop.images.first : '',
+                                  maxWidth:
+                                      400, // ✅ FIXED: Compresses RAM footprint for the slideshow
+                                ),
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                            // Dark Gradient overlay for text readability
+                            child: Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
                               gradient: LinearGradient(
                                 colors: [
                                   Colors.transparent,
@@ -852,6 +861,7 @@ class Home2State extends State<Home2>
                           ),
                         ),
                       ),
+                      ),
                     );
                   },
                 ),
@@ -884,9 +894,24 @@ class Home2State extends State<Home2>
         future: _featuredFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const SizedBox(
-              height: 250,
-              child: Center(child: CircularProgressIndicator()),
+            // ✅ REPLACED: Spinner changed to horizontal skeleton cards
+            return SizedBox(
+              height: 300,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(left: 20),
+                itemCount: 3, // Show 3 fake loading cards
+                itemBuilder: (context, index) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 12.0),
+                    child: SizedBox(
+                      width: MediaQuery.of(context).size.width * 0.48,
+                      child: const SkeletonPropertyCard(),
+                    ),
+                  );
+                },
+              ),
             );
           }
           if (!snapshot.hasData || snapshot.data!.isEmpty) {
@@ -939,7 +964,16 @@ class Home2State extends State<Home2>
           future: _agentsFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(child: CircularProgressIndicator());
+              // ✅ REPLACED: Spinner changed to horizontal skeleton agent cards
+              return ListView.builder(
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(left: 20),
+                itemCount: 4, // Show 4 fake agent cards
+                itemBuilder: (context, index) {
+                  return const SkeletonAgentCard();
+                },
+              );
             }
             if (!snapshot.hasData || snapshot.data!.isEmpty) {
               return const SizedBox.shrink();
@@ -978,14 +1012,27 @@ class Home2State extends State<Home2>
   Widget _buildAgentCard(Map<String, dynamic> data, ThemeData theme) {
     final propertiesText = context.tr('properties') ?? 'Properties';
 
+    // ✅ FIXED: Safely extract the Agent ID regardless of API schema
+    final String? agentId = (data['userid'] ??
+            data['id'] ??
+            data['userId'] ??
+            data['_id'] ??
+            data['uid'] ??
+            data['firebaseUid'])
+        ?.toString();
+
     return GestureDetector(
       onTap: () {
-        if (data['userid'] != null) {
+        if (agentId != null && agentId.isNotEmpty) {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => AgentProfileScreen(agentId: data['userid']),
+              builder: (_) => AgentProfileScreen(agentId: agentId),
             ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Agent profile details unavailable.")),
           );
         }
       },
@@ -1173,14 +1220,12 @@ class Home2State extends State<Home2>
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       sliver: SliverGrid(
-        // ✨ MODERN UPDATE: Smart responsive height based on device width
-        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        // ✨ MODERN UPDATE: Fixed height to prevent bottom overflow on narrow screens
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 320,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
-          childAspectRatio: MediaQuery.of(context).size.width < 320 
-              ? 1.15 // Very small phones (1 column) -> squarer card
-              : (MediaQuery.of(context).size.width < 400 ? 0.72 : 0.85), // Narrow phones (2 columns) get much taller cards to prevent squishing
+          mainAxisExtent: 380, // Sets a strict, unbreakable height for the cards
         ),
         delegate: SliverChildBuilderDelegate((context, index) {
           return Container(
@@ -1240,7 +1285,134 @@ class Home2State extends State<Home2>
   }
 }
 
-// --- FIXED SKELETON LOADER CLASS ---
+// ======================================================================
+// --- 🆕 NEW: SKELETON LOADER CLASSES ---
+// ======================================================================
+
+class SkeletonSlideshow extends StatefulWidget {
+  const SkeletonSlideshow({super.key});
+  @override
+  State<SkeletonSlideshow> createState() => _SkeletonSlideshowState();
+}
+
+class _SkeletonSlideshowState extends State<SkeletonSlideshow>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1500),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseColor = isDark ? Colors.grey[800]! : Colors.grey[300]!;
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        double safeOpacity = (0.5 + (0.5 * _controller.value)).clamp(0.0, 1.0);
+
+        return Opacity(
+          opacity: safeOpacity,
+          child: Container(
+            height: 140, // Matches exactly with the slideshow height
+            margin: const EdgeInsets.symmetric(horizontal: 20),
+            decoration: BoxDecoration(
+              color: baseColor,
+              borderRadius: BorderRadius.circular(20),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class SkeletonAgentCard extends StatefulWidget {
+  const SkeletonAgentCard({super.key});
+  @override
+  State<SkeletonAgentCard> createState() => _SkeletonAgentCardState();
+}
+
+class _SkeletonAgentCardState extends State<SkeletonAgentCard>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1500),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final baseColor = isDark ? Colors.grey[800]! : Colors.grey[300]!;
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        double safeOpacity = (0.5 + (0.5 * _controller.value)).clamp(0.0, 1.0);
+
+        return Opacity(
+          opacity: safeOpacity,
+          child: Container(
+            width: 135, // Matches the exact width of your Agent Cards
+            margin: const EdgeInsets.only(right: 16, bottom: 8, top: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            decoration: BoxDecoration(
+              color: theme.cardColor,
+              borderRadius: BorderRadius.circular(24),
+              border: isDark
+                  ? Border.all(color: Colors.white10)
+                  : Border.all(color: Colors.grey.withOpacity(0.08)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 60,
+                  height: 60,
+                  decoration: BoxDecoration(
+                    color: baseColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(height: 12, width: 80, color: baseColor),
+                const SizedBox(height: 8),
+                Container(height: 10, width: 50, color: baseColor),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class SkeletonPropertyCard extends StatefulWidget {
   const SkeletonPropertyCard({super.key});
   @override

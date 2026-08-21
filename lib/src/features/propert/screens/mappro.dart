@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:ui'; // ✅ Required for Glassmorphism effects
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show rootBundle, SystemUiOverlayStyle;
 import 'package:google_fonts/google_fonts.dart'; // ✅ Added for modern typography
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -18,6 +18,12 @@ import 'package:guriup/src/features/propert/screens/property_detail_screen.dart'
 import 'package:provider/provider.dart';
 import 'package:sliding_up_panel/sliding_up_panel.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+
+// ✅ API Services
+import 'package:guriup/src/features/hotels/api_service.dart';
+import 'package:guriup/src/core/services/hotel_api_service.dart';
+
+
 
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
@@ -161,63 +167,20 @@ class _MapScreenState extends State<MapScreen>
   Future<void> _fetchPropertiesWithCoordinates() async {
     setState(() => _isLoading = true);
     try {
-      final List<String> premiumTiers = [
-        'pro',
-        'premium',
-        'agent_pro',
-        'admin',
-        'Pro',
-        'Premium'
-      ];
-
-      // 1. Fetch Premium IDs from ONLY the 'agents' collection
-      final agentsSnap = await FirebaseFirestore.instance
-          .collection('agents')
-          .where('planTier', whereIn: premiumTiers)
-          .get();
-
-      List<String> premiumList = agentsSnap.docs.map((doc) => doc.id).toList();
-
-      if (premiumList.isEmpty) {
-        if (mounted) {
-          setState(() {
-            _propertiesOnMap = [];
-            _updateMarkers();
-          });
-        }
-        return;
-      }
-
-      // 2. Fetch properties ONLY for these premium agents
-      List<Property> fetchedProperties = [];
-
-      // Firestore 'whereIn' limits to 10, so we chunk the IDs
-      for (var i = 0; i < premiumList.length; i += 10) {
-        final chunk = premiumList.sublist(
-            i, i + 10 > premiumList.length ? premiumList.length : i + 10);
-
-        // ✅ Fetch all properties owned by these agents
-        final propSnapshot = await FirebaseFirestore.instance
-            .collection('property')
-            .where('agentId', whereIn: chunk)
-            .get();
-
-        // ✅ Filter locally to bypass Firestore Index crashes
-        fetchedProperties.addAll(propSnapshot.docs
-            .map((doc) => Property.fromFirestore(doc))
-            .where((p) => p.status == 'available' && p.isArchived == false));
-      }
+      // ✅ Fetch featured properties directly from the Next.js API
+      final List<Property> fetchedProperties = await ApiService.getProperties(featured: true, limit: 100);
 
       if (mounted) {
         setState(() {
-          // 3. Filter to only properties that actually have GPS coordinates
-          _propertiesOnMap =
-              fetchedProperties.where((p) => p.coordinates != null).toList();
+          // Filter to only active properties that actually have GPS coordinates
+          _propertiesOnMap = fetchedProperties
+              .where((p) => p.coordinates != null && p.status == 'available' && p.isArchived == false)
+              .toList();
           _updateMarkers();
         });
       }
     } catch (e) {
-      debugPrint("Map Property Fetch Error: $e");
+      debugPrint("Map Property API Fetch Error: $e");
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -225,25 +188,37 @@ class _MapScreenState extends State<MapScreen>
 
   Future<void> _fetchHotelsWithCoordinates() async {
     try {
-      // --- NORMAL FETCHING: Only show paid/verified hotels ---
-      final snapshot = await FirebaseFirestore.instance
-          .collection('hotels')
-          .where('planTier', isNotEqualTo: 'free') // ✅ Unified multi-tier check
-          .limit(50) // ✅ BILLING FIX: Limit to 50 hotels
-          .get();
+      final HotelApiService hotelApiService = HotelApiService();
+      
+      // ✅ Fetch hotels directly from the Next.js API
+      final response = await hotelApiService.getHotels(limit: 100);
 
-      final allHotels =
-          snapshot.docs.map((doc) => Hotel.fromFirestore(doc)).toList();
-      if (mounted) {
-        setState(() {
-          // Filter out null coordinates (Ghost Listings)
-          _hotelsOnMap = allHotels.where((h) => h.coordinates != null).toList();
-        });
+      if (response.isSuccess && response.data != null) {
+        final List<Hotel> allHotels = [];
+        
+        for (var data in response.data!) {
+          try {
+            // Keep original logic: Only show paid/verified tiers on map
+            final plan = data['planTier']?.toString().toLowerCase() ?? 'free';
+            if (plan == 'free' || data['isVisible'] == false || data['status'] == 'banned') continue;
+
+            // ✅ Parse safely using the native JSON parser
+            allHotels.add(Hotel.fromJson(data));
+          } catch (e) {
+            debugPrint("🚨 Error parsing hotel for map: $e");
+          }
+        }
+
+        if (mounted) {
+          setState(() {
+            // Filter out null coordinates (Ghost Listings)
+            _hotelsOnMap = allHotels.where((h) => h.coordinates != null).toList();
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Error loading hotels: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('API Error loading hotels: $e'), backgroundColor: Colors.red));
       }
     }
   }
@@ -339,6 +314,11 @@ class _MapScreenState extends State<MapScreen>
             style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 20)),
         elevation: 0,
         backgroundColor: theme.scaffoldBackgroundColor,
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: theme.brightness == Brightness.dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: theme.brightness == Brightness.dark ? Brightness.dark : Brightness.light,
+        ),
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: theme.primaryColor,

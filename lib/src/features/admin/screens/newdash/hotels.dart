@@ -405,9 +405,8 @@ class _HotelsListTabState extends State<_HotelsListTab> {
                       Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (_) => AddEditHotelScreen(
-                                hotelId: widget.hotelId,
-                                hotelData: widget.hotelData,
+                              builder: (_) => AddHotelPage(
+                                hotelId: hotel.id,
                               ),
                             ),
                           );

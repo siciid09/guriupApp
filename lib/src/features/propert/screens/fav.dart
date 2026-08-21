@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/services.dart';
 import 'package:guriup/src/core/language_provider.dart';
 import 'package:guriup/src/features/hotels/api_service.dart';
 import 'package:provider/provider.dart';
@@ -43,6 +44,11 @@ class _FavoState extends State<Favo> with SingleTickerProviderStateMixin {
       appBar: AppBar(
         elevation: 0,
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Theme.of(context).brightness == Brightness.dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: Theme.of(context).brightness == Brightness.dark ? Brightness.dark : Brightness.light,
+        ),
         title: Text(
           context.tr('my_favorites') ?? "My Favorites",
           style: TextStyle(

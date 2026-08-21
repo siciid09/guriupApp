@@ -1,6 +1,7 @@
 // lib/src/features/profile/screens/about.dart
 
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -366,6 +367,11 @@ class _AboutScreenState extends State<AboutScreen>
         elevation: 0,
         backgroundColor: theme.scaffoldBackgroundColor,
         foregroundColor: theme.textTheme.bodyLarge?.color,
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: theme.brightness == Brightness.dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: theme.brightness == Brightness.dark ? Brightness.dark : Brightness.light,
+        ),
       ),
       body: _isLoading
           ? Center(child: CircularProgressIndicator(color: theme.primaryColor))

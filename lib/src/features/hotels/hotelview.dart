@@ -319,6 +319,165 @@ class _HotelDetailScreenState extends State<HotelDetailScreen> {
     }
   }
 
+  void _showReportModal() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    String selectedReason = '';
+    final detailsController = TextEditingController();
+    bool isSubmitting = false;
+
+    final reasons = [
+      "Scam or fraudulent listing",
+      "Property doesn't exist / fake listing",
+      "Wrong or misleading information",
+      "Incorrect price",
+      "Property has already been sold/rented",
+      "Duplicate listing",
+      "Inappropriate or offensive content",
+      "Someone is impersonating the owner/agent",
+      "Other"
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                height: MediaQuery.of(context).size.height * 0.85,
+                padding: EdgeInsets.fromLTRB(24, 16, 24, MediaQuery.of(context).viewInsets.bottom + 24),
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.black.withOpacity(0.85) : Colors.white.withOpacity(0.95),
+                  border: Border(top: BorderSide(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05))),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 48,
+                        height: 5,
+                        margin: const EdgeInsets.only(bottom: 24),
+                        decoration: BoxDecoration(color: isDark ? Colors.grey[700] : Colors.grey[300], borderRadius: BorderRadius.circular(10))
+                      ),
+                    ),
+                    Text("What's the problem?", style: GoogleFonts.poppins(fontSize: 24, letterSpacing: -0.5, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: ListView(
+                        physics: const BouncingScrollPhysics(),
+                        children: [
+                          ...reasons.map((reason) {
+                            final isSelected = selectedReason == reason;
+                            return GestureDetector(
+                              onTap: () => setModalState(() => selectedReason = reason),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: isSelected ? Colors.redAccent.withOpacity(0.1) : (isDark ? Colors.grey[900] : Colors.grey[100]),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: isSelected ? Colors.redAccent : Colors.transparent, width: 1.5)
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(isSelected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: isSelected ? Colors.redAccent : Colors.grey[500], size: 20),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: Text(reason, style: GoogleFonts.poppins(fontSize: 14, fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500, color: theme.textTheme.bodyLarge?.color))),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                          const SizedBox(height: 16),
+                          Text("Additional details", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: detailsController,
+                            maxLines: 3,
+                            style: GoogleFonts.poppins(color: theme.textTheme.bodyLarge?.color, fontSize: 14),
+                            decoration: InputDecoration(
+                              hintText: 'Tell us more (optional)...',
+                              hintStyle: GoogleFonts.poppins(color: Colors.grey[500], fontSize: 14),
+                              filled: true,
+                              fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
+                              contentPadding: const EdgeInsets.all(16),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
+                            child: Text("Cancel", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: Colors.grey[500])),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton(
+                            onPressed: (selectedReason.isEmpty || isSubmitting) ? null : () async {
+                              setModalState(() => isSubmitting = true);
+                              final payload = {
+                                'propertyId': widget.hotel.id,
+                                'reporterId': FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+                                'reason': selectedReason,
+                                'additionalDetails': detailsController.text.trim(),
+                              };
+                              
+                              // ✅ FIX: Grab the messenger BEFORE we do any async work or pop the modal
+                              final messenger = ScaffoldMessenger.of(context);
+                              
+                              final response = await HotelApiService().createReport(payload);
+                              
+                              if (mounted) {
+                                Navigator.pop(ctx); // Close modal
+                                
+                                // Show message using the cached messenger
+                                if (response.isSuccess) {
+                                  messenger.showSnackBar(const SnackBar(content: Text('Report submitted successfully. Thank you.'), backgroundColor: Colors.green));
+                                } else {
+                                  messenger.showSnackBar(SnackBar(content: Text(response.message), backgroundColor: Colors.redAccent));
+                                }
+                              }
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 18),
+                              elevation: 4,
+                              shadowColor: Colors.redAccent.withOpacity(0.4),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                            ),
+                            child: isSubmitting 
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
+                                : Text("Submit Report", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _bookNow({Room? room}) {
     showModalBottomSheet(
       context: context,
@@ -495,6 +654,8 @@ class _HotelDetailScreenState extends State<HotelDetailScreen> {
                         color: isFav ? Colors.redAccent : Colors.white,
                       );
                     }),
+                    Container(width: 1, height: 20, color: Colors.white.withOpacity(0.3)),
+                    _buildIconForGlassBar(Icons.report_problem_outlined, _showReportModal, color: Colors.amber),
                   ],
                 ),
               ),

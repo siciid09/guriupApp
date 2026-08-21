@@ -363,6 +363,7 @@ class _AgentPropertyManagementScreenState
                       onDelete: () => _confirmDelete(prop.id),
                       onToggleStatus: () => _toggleStatus(prop),
                       onArchive: () => _toggleArchive(prop), 
+                      onAssign: () => _showAssignPopup(context, prop),
                     );
                   },
                 );
@@ -522,6 +523,88 @@ class _AgentPropertyManagementScreenState
     );
   }
 
+  void _showAssignPopup(BuildContext context, Property property) {
+    String selectedTenantId = '';
+    final rentCtrl = TextEditingController(text: property.price.toString());
+    final startCtrl = TextEditingController(text: DateTime.now().toString().split(' ')[0]);
+    bool isSaving = false;
+    List<Map<String, dynamic>> tenants = [];
+    bool isLoadingTenants = true;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          if (isLoadingTenants) {
+            ApiService.getTenants(FirebaseAuth.instance.currentUser!.uid).then((t) {
+              if (mounted) {
+                setModalState(() {
+                  tenants = t.where((x) => x['propertyId'] == null).toList();
+                  isLoadingTenants = false;
+                });
+              }
+            });
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 24, right: 24, top: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text("Assign Tenant", style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 16),
+                if (isLoadingTenants) const CircularProgressIndicator(color: thickBlue)
+                else DropdownButtonFormField<String>(
+                  decoration: InputDecoration(labelText: "Select Tenant", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
+                  items: tenants.map((t) => DropdownMenuItem(value: (t['id'] ?? t['_id']).toString(), child: Text(t['name']))).toList(),
+                  onChanged: (val) => setModalState(() => selectedTenantId = val ?? ''),
+                ),
+                const SizedBox(height: 12),
+                TextField(controller: rentCtrl, decoration: InputDecoration(labelText: "Monthly Rent", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))), keyboardType: TextInputType.number),
+                const SizedBox(height: 12),
+                TextField(controller: startCtrl, decoration: InputDecoration(labelText: "Lease Start (YYYY-MM-DD)", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)))),
+                const SizedBox(height: 24),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: thickBlue, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                    onPressed: isSaving ? null : () async {
+                      if (selectedTenantId.isEmpty) return;
+                      setModalState(() => isSaving = true);
+                      try {
+                        await ApiService.updatePropertyFields(property.id, {'status': 'rented_out', 'tenantId': selectedTenantId});
+                        await ApiService.saveTenant({
+                          'id': selectedTenantId,
+                          'propertyId': property.id,
+                          'rentAmount': num.tryParse(rentCtrl.text) ?? property.price,
+                          'leaseStart': startCtrl.text,
+                          'status': 'active'
+                        }, isUpdate: true);
+                        Navigator.pop(ctx);
+                        _refreshProperties();
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Tenant Assigned!"), backgroundColor: Colors.green));
+                      } catch(e) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to assign"), backgroundColor: Colors.red));
+                      } finally {
+                        setModalState(() => isSaving = false);
+                      }
+                    },
+                    child: isSaving ? const CircularProgressIndicator(color: Colors.white) : Text("CONFIRM ASSIGNMENT", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold)),
+                  )
+                ),
+                const SizedBox(height: 24),
+              ]
+            )
+          );
+        }
+      )
+    );
+  }
+
   Widget _buildEmptyState() {
     return Center(
       child: Column(
@@ -554,6 +637,7 @@ class _AdminPropertyCard extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onToggleStatus;
   final VoidCallback onArchive; 
+  final VoidCallback onAssign;
 
   const _AdminPropertyCard({
     super.key,
@@ -565,6 +649,7 @@ class _AdminPropertyCard extends StatelessWidget {
     required this.onDelete,
     required this.onToggleStatus,
     required this.onArchive,
+    required this.onAssign,
   });
 
   @override
@@ -587,7 +672,7 @@ class _AdminPropertyCard extends StatelessWidget {
           Stack(
             children: [
               GestureDetector(
-                onTap: onEdit,
+                onTap: () => _showModernPropertyPopup(context, property, rawData, onEdit),
                 child: Container(
                   height: 200,
                   width: double.infinity,
@@ -633,13 +718,27 @@ class _AdminPropertyCard extends StatelessWidget {
                     icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 22),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     onSelected: (val) {
-                      if (val == 'archive') {
+                      if (val == 'assign') {
+                        onAssign();
+                      } else if (val == 'archive') {
                         onArchive(); 
                       } else if (val == 'delete') {
                         onDelete(); 
                       }
                     },
                     itemBuilder: (context) => [
+                      // ONLY show Assign if it's NOT archived, NOT sold/rented, and NOT for sale (meaning it is For Rent)
+                      if (!isArchived && !isSoldOrRented && !property.isForSale)
+                        PopupMenuItem(
+                          value: 'assign',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.vpn_key_rounded, size: 20, color: thickBlue),
+                              const SizedBox(width: 12),
+                              Text("Assign Tenant", style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: thickBlue)),
+                            ],
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'archive',
                         child: Row(
@@ -800,6 +899,151 @@ class _AdminPropertyCard extends StatelessWidget {
     );
   }
 }
+
+void _showModernPropertyPopup(BuildContext context, Property property, Map<String, dynamic> rawData, VoidCallback onEdit) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        height: MediaQuery.of(context).size.height * 0.85,
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Stack(
+              children: [
+                Container(
+                  height: 250,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+                    image: DecorationImage(
+                      image: property.images.isNotEmpty 
+                        ? CachedNetworkImageProvider(property.images.first) 
+                        : const AssetImage('assets/images/placeholder.png') as ImageProvider,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Colors.black.withOpacity(0.7), Colors.transparent],
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                      ),
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 20, right: 20,
+                  child: IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close, color: Colors.white, size: 24),
+                    style: IconButton.styleFrom(backgroundColor: Colors.black45),
+                  )
+                ),
+                Positioned(
+                  bottom: 20, left: 20, right: 20,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(8)),
+                            child: Text(property.isForSale ? "FOR SALE" : "FOR RENT", style: GoogleFonts.poppins(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(color: property.status == 'sold' || property.status == 'rented_out' ? Colors.redAccent : Colors.greenAccent, borderRadius: BorderRadius.circular(8)),
+                            child: Text(property.status.toUpperCase(), style: GoogleFonts.poppins(color: Colors.black87, fontSize: 10, fontWeight: FontWeight.bold)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(property.title, style: GoogleFonts.poppins(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+                      Row(
+                        children: [
+                          const Icon(Icons.location_on, color: Colors.white70, size: 16),
+                          const SizedBox(width: 4),
+                          Text("${property.location['area'] ?? ''}, ${property.city}", style: GoogleFonts.poppins(color: Colors.white70, fontSize: 14)),
+                        ],
+                      )
+                    ],
+                  )
+                )
+              ],
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text("Listed Price", style: GoogleFonts.poppins(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
+                          Text("\$${NumberFormat.compact().format(property.price)}", style: GoogleFonts.poppins(color: thickBlue, fontSize: 32, fontWeight: FontWeight.w900)),
+                        ],
+                      ),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: thickBlue.withOpacity(0.1), elevation: 0, padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12)),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onEdit();
+                        },
+                        icon: const Icon(Icons.edit, color: thickBlue, size: 18),
+                        label: Text("Edit", style: GoogleFonts.poppins(color: thickBlue, fontWeight: FontWeight.bold)),
+                      )
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(child: _buildInfoCard(Icons.home, "Type", property.type)),
+                      const SizedBox(width: 12),
+                      Expanded(child: _buildInfoCard(Icons.remove_red_eye, "Views", "0")), // Fixed: Hardcoded to 0 for now
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  if (property.description.isNotEmpty) ...[
+                    Text("Description", style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Text(property.description, style: GoogleFonts.poppins(color: Colors.grey[700], height: 1.6)),
+                  ]
+                ],
+              ),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoCard(IconData icon, String title, String value) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: Colors.grey[100], borderRadius: BorderRadius.circular(16)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: Colors.grey[500], size: 24),
+          const SizedBox(height: 12),
+          Text(title, style: GoogleFonts.poppins(color: Colors.grey[500], fontSize: 12, fontWeight: FontWeight.bold)),
+          Text(value.toUpperCase(), style: GoogleFonts.poppins(color: Colors.black87, fontSize: 16, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
 
 // ############################################################################
 // 3. ANALYTICS SHEET

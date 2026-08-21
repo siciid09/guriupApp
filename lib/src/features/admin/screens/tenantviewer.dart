@@ -373,18 +373,17 @@ class _TenantViewerScreenState extends State<TenantViewerScreen>
   }
 
   Widget _buildLedgerTab(String tenantId, Color cardColor, bool isDark) {
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        _buildInvoiceRow("INV-2026-004", "June Rent Payment", "Paid", "\$1,200",
-            Colors.green, cardColor),
-        _buildInvoiceRow("INV-2026-003", "May Rent Payment", "Paid", "\$1,200",
-            Colors.green, cardColor),
-        _buildInvoiceRow("INV-2026-002", "April Rent Payment", "Paid",
-            "\$1,200", Colors.green, cardColor),
-        _buildInvoiceRow("INV-2026-001", "Security Move-In Deposit", "Settled",
-            "\$1,500", Colors.purple, cardColor),
-      ],
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.receipt_long_rounded, size: 64, color: Colors.grey[400]),
+          const SizedBox(height: 16),
+          Text("No Ledger Records", style: GoogleFonts.plusJakartaSans(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey[600])),
+          const SizedBox(height: 8),
+          Text("Invoices and payment history will appear here once generated.", textAlign: TextAlign.center, style: TextStyle(color: Colors.grey[500])),
+        ],
+      ),
     );
   }
 

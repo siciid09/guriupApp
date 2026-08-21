@@ -22,6 +22,7 @@ class TenantManagementScreen extends StatefulWidget {
 class _TenantManagementScreenState extends State<TenantManagementScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = "";
+  String _selectedTab = 'All'; // 'All', 'Assigned', 'Unassigned'
 
   // --- PLAN CHECKING STATE ---
   bool _isLoadingPlan = true;
@@ -149,9 +150,9 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
       ),
       body: Column(
         children: [
-          // --- SEARCH BAR ---
+          // --- SEARCH & TABS ---
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
             child: TextField(
               controller: _searchCtrl,
               onChanged: (val) =>
@@ -182,6 +183,32 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
             ),
           ),
 
+          // --- TABS ---
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: ['All', 'Assigned', 'Unassigned'].map((tab) {
+                final isSelected = _selectedTab == tab;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8.0, bottom: 12.0),
+                  child: ChoiceChip(
+                    label: Text(tab, style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold)),
+                    selected: isSelected,
+                    onSelected: (selected) {
+                      if (selected) setState(() => _selectedTab = tab);
+                    },
+                    selectedColor: const Color(0xFF2563EB),
+                    labelStyle: TextStyle(color: isSelected ? Colors.white : Colors.grey[700]),
+                    backgroundColor: isDark ? const Color(0xFF2A2A2A) : Colors.white,
+                    side: BorderSide(color: isSelected ? Colors.transparent : Colors.grey[300]!),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+
           // --- TENANT LIST API ---
           Expanded(
             child: FutureBuilder<List<Map<String, dynamic>>>(
@@ -200,9 +227,18 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
                   final name = (data['name'] ?? '').toString().toLowerCase();
                   final phone = (data['phone'] ?? '').toString().toLowerCase();
                   final unit = (data['unitNumber'] ?? '').toString().toLowerCase();
-                  return name.contains(_searchQuery) ||
+                  final propertyId = data['propertyId'];
+                  
+                  final matchesSearch = name.contains(_searchQuery) ||
                       phone.contains(_searchQuery) ||
                       unit.contains(_searchQuery);
+                      
+                  if (!matchesSearch) return false;
+                  
+                  final isAssigned = propertyId != null && propertyId.toString().isNotEmpty;
+                  if (_selectedTab == 'Assigned') return isAssigned;
+                  if (_selectedTab == 'Unassigned') return !isAssigned;
+                  return true;
                 }).toList();
 
                 if (filteredDocs.isEmpty) {
@@ -335,7 +371,10 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
       Color textColor,
       bool isDark) {
     final name = data['name'] ?? 'Unknown Tenant';
-    final unit = data['unitNumber'] ?? 'N/A';
+    final propertyId = data['propertyId'];
+    final unit = data['unitNumber'] ?? '';
+    final isAssigned = propertyId != null && propertyId.toString().isNotEmpty;
+    final assignedText = isAssigned ? "Assigned to Unit $unit" : "Not Assigned";
     final rent = data['rentAmount']?.toString() ?? '0';
     final phone = data['phone'] ?? '';
     final status = data['status'] ?? 'active';
@@ -414,15 +453,19 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
                           const SizedBox(height: 4),
                           Row(
                             children: [
-                              Icon(Icons.meeting_room_rounded,
-                                  size: 14, color: Colors.grey[500]),
-                              const SizedBox(width: 4),
-                              Text(
-                                "Unit $unit",
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 13,
-                                  color: Colors.grey[500],
-                                  fontWeight: FontWeight.w500,
+                              Icon(isAssigned ? Icons.vpn_key_rounded : Icons.meeting_room_rounded,
+                                  size: 14, color: isAssigned ? const Color(0xFF2563EB) : Colors.grey[500]),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  assignedText,
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontSize: 13,
+                                    color: isAssigned ? const Color(0xFF2563EB) : Colors.grey[500],
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             ],
@@ -438,14 +481,18 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
                           borderRadius: BorderRadius.circular(16)),
                       color: surfaceColor,
                       onSelected: (value) {
-                        if (value == 'edit') {
+                        if (value == 'assign') {
+                          _showAssignPopup(context, docId, data);
+                        } else if (value == 'unassign') {
+                          _unassignTenant(docId, propertyId);
+                        } else if (value == 'edit') {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (_) => AddEditTenantScreen(
                                   tenantId: docId, tenantData: data),
                             ),
-                          ).then((_) => _refreshTenants()); // ✅ Refresh after edit
+                          ).then((_) => _refreshTenants()); 
                         } else if (value == 'call') {
                           _makeCall(phone);
                         } else if (value == 'delete') {
@@ -453,6 +500,28 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
                         }
                       },
                       itemBuilder: (context) => [
+                        if (isAssigned)
+                          PopupMenuItem(
+                            value: 'unassign',
+                            child: Row(children: [
+                              const Icon(Icons.link_off_rounded,
+                                  size: 18, color: Colors.orange),
+                              const SizedBox(width: 12),
+                              Text("Unassign Property",
+                                  style: TextStyle(color: textColor))
+                            ]),
+                          )
+                        else
+                          PopupMenuItem(
+                            value: 'assign',
+                            child: Row(children: [
+                              const Icon(Icons.vpn_key_rounded,
+                                  size: 18, color: Colors.blue),
+                              const SizedBox(width: 12),
+                              Text("Assign to Property",
+                                  style: TextStyle(color: textColor))
+                            ]),
+                          ),
                         PopupMenuItem(
                           value: 'call',
                           child: Row(children: [
@@ -547,6 +616,135 @@ class _TenantManagementScreenState extends State<TenantManagementScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _unassignTenant(String tenantId, String? propertyId) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text("Unassign Tenant?", style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.bold)),
+        content: const Text("This will remove the property link and mark the property as available."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("CANCEL")),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("UNASSIGN", style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      await ApiService.saveTenant({
+        'id': tenantId,
+        'propertyId': null,
+        'unitNumber': '',
+        'rentAmount': 0,
+      }, isUpdate: true);
+
+      if (propertyId != null) {
+        await ApiService.updatePropertyFields(propertyId, {
+          'status': 'available',
+          'tenantId': null
+        });
+      }
+      _refreshTenants();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Tenant unassigned"), backgroundColor: Colors.green));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Error unassigning tenant"), backgroundColor: Colors.red));
+    }
+  }
+
+  void _showAssignPopup(BuildContext context, String tenantId, Map<String, dynamic> tenant) {
+    String selectedPropId = '';
+    final rentCtrl = TextEditingController();
+    final startCtrl = TextEditingController(text: DateTime.now().toString().split(' ')[0]);
+    bool isSaving = false;
+    List<Map<String, dynamic>> properties = [];
+    bool isLoadingProps = true;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          if (isLoadingProps) {
+            ApiService.getProperties(agentId: FirebaseAuth.instance.currentUser!.uid).then((p) {
+              if (mounted) {
+                setModalState(() {
+                  properties = p.where((x) => !x.isForSale && (x.status == 'active' || x.status == 'available')).map((x) => {'id': x.id, 'title': x.title, 'price': x.price}).toList();
+                  isLoadingProps = false;
+                });
+              }
+            });
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom, left: 24, right: 24, top: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text("Assign Property", style: GoogleFonts.plusJakartaSans(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 16),
+                if (isLoadingProps) const CircularProgressIndicator()
+                else DropdownButtonFormField<String>(
+                  decoration: InputDecoration(labelText: "Select Property", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
+                  items: properties.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text("${p['title']} - \$${p['price']}"))).toList(),
+                  onChanged: (val) {
+                    setModalState(() {
+                      selectedPropId = val ?? '';
+                      final p = properties.firstWhere((x) => x['id'] == selectedPropId);
+                      rentCtrl.text = p['price'].toString();
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(controller: rentCtrl, decoration: InputDecoration(labelText: "Monthly Rent", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))), keyboardType: TextInputType.number),
+                const SizedBox(height: 12),
+                TextField(controller: startCtrl, decoration: InputDecoration(labelText: "Lease Start (YYYY-MM-DD)", border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)))),
+                const SizedBox(height: 24),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2563EB), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                    onPressed: isSaving ? null : () async {
+                      if (selectedPropId.isEmpty) return;
+                      setModalState(() => isSaving = true);
+                      try {
+                        await ApiService.updatePropertyFields(selectedPropId, {'status': 'rented_out', 'tenantId': tenantId});
+                        await ApiService.saveTenant({
+                          'id': tenantId,
+                          'propertyId': selectedPropId,
+                          'rentAmount': num.tryParse(rentCtrl.text) ?? 0,
+                          'leaseStart': startCtrl.text,
+                          'status': 'active'
+                        }, isUpdate: true);
+                        Navigator.pop(ctx);
+                        _refreshTenants();
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Property Assigned!"), backgroundColor: Colors.green));
+                      } catch(e) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to assign"), backgroundColor: Colors.red));
+                      } finally {
+                        setModalState(() => isSaving = false);
+                      }
+                    },
+                    child: isSaving ? const CircularProgressIndicator(color: Colors.white) : Text("CONFIRM ASSIGNMENT", style: GoogleFonts.plusJakartaSans(color: Colors.white, fontWeight: FontWeight.bold)),
+                  )
+                ),
+                const SizedBox(height: 24),
+              ]
+            )
+          );
+        }
+      )
     );
   }
 

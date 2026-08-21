@@ -416,12 +416,11 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
     final bgColor = isDark ? Colors.black : theme.cardColor;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: theme.platform == TargetPlatform.android
-          ? const SystemUiOverlayStyle(
-              statusBarColor: Colors.transparent,
-              statusBarIconBrightness: Brightness.light,
-            )
-          : const SystemUiOverlayStyle(), // ✅ iOS is ignored here
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light, // White battery/wifi icons (Android)
+        statusBarBrightness: Brightness.dark, // White text/icons (iOS)
+      ),
       child: GestureDetector(
         onTap: () {
                FocusScopeNode currentFocus = FocusScope.of(context);
@@ -450,13 +449,11 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
                   backgroundColor: theme.primaryColor,
                   toolbarHeight: 65,
                   titleSpacing: 0,
-                  // ✅ STRICTLY FORCES OVERLAY ON ANDROID ONLY
-                  systemOverlayStyle: theme.platform == TargetPlatform.android
-                      ? const SystemUiOverlayStyle(
-                          statusBarColor: Colors.transparent,
-                          statusBarIconBrightness: Brightness.light,
-                        )
-                      : null, // iOS is ignored and handled natively
+                  systemOverlayStyle: const SystemUiOverlayStyle(
+                    statusBarColor: Colors.transparent,
+                    statusBarIconBrightness: Brightness.light, // White battery/wifi icons (Android)
+                    statusBarBrightness: Brightness.dark, // White text/icons (iOS)
+                  ),
                   title: _buildTopNavContent(theme, isDark),
                 ),
 

@@ -524,6 +524,165 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
   }
 
+  void _showReportModal() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    String selectedReason = '';
+    final detailsController = TextEditingController();
+    bool isSubmitting = false;
+
+    final reasons = [
+      "Scam or fraudulent listing",
+      "Property doesn't exist / fake listing",
+      "Wrong or misleading information",
+      "Incorrect price",
+      "Property has already been sold/rented",
+      "Duplicate listing",
+      "Inappropriate or offensive content",
+      "Someone is impersonating the owner/agent",
+      "Other"
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          return ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                height: MediaQuery.of(context).size.height * 0.85,
+                padding: EdgeInsets.fromLTRB(24, 16, 24, MediaQuery.of(context).viewInsets.bottom + 24),
+                decoration: BoxDecoration(
+                  color: isDark ? Colors.black.withOpacity(0.85) : Colors.white.withOpacity(0.95),
+                  border: Border(top: BorderSide(color: isDark ? Colors.white10 : Colors.black.withOpacity(0.05))),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 48,
+                        height: 5,
+                        margin: const EdgeInsets.only(bottom: 24),
+                        decoration: BoxDecoration(color: isDark ? Colors.grey[700] : Colors.grey[300], borderRadius: BorderRadius.circular(10))
+                      ),
+                    ),
+                    Text("What's the problem?", style: GoogleFonts.poppins(fontSize: 24, letterSpacing: -0.5, fontWeight: FontWeight.w900, color: theme.textTheme.bodyLarge?.color)),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: ListView(
+                        physics: const BouncingScrollPhysics(),
+                        children: [
+                          ...reasons.map((reason) {
+                            final isSelected = selectedReason == reason;
+                            return GestureDetector(
+                              onTap: () => setModalState(() => selectedReason = reason),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: isSelected ? Colors.redAccent.withOpacity(0.1) : (isDark ? Colors.grey[900] : Colors.grey[100]),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: isSelected ? Colors.redAccent : Colors.transparent, width: 1.5)
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(isSelected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: isSelected ? Colors.redAccent : Colors.grey[500], size: 20),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: Text(reason, style: GoogleFonts.poppins(fontSize: 14, fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500, color: theme.textTheme.bodyLarge?.color))),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                          const SizedBox(height: 16),
+                          Text("Additional details", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: theme.textTheme.bodyLarge?.color)),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: detailsController,
+                            maxLines: 3,
+                            style: GoogleFonts.poppins(color: theme.textTheme.bodyLarge?.color, fontSize: 14),
+                            decoration: InputDecoration(
+                              hintText: 'Tell us more (optional)...',
+                              hintStyle: GoogleFonts.poppins(color: Colors.grey[500], fontSize: 14),
+                              filled: true,
+                              fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
+                              contentPadding: const EdgeInsets.all(16),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
+                            child: Text("Cancel", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, color: Colors.grey[500])),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: ElevatedButton(
+                            onPressed: (selectedReason.isEmpty || isSubmitting) ? null : () async {
+                              setModalState(() => isSubmitting = true);
+                              final payload = {
+                                'propertyId': widget.property.id,
+                                'reporterId': FirebaseAuth.instance.currentUser?.uid ?? 'guest',
+                                'reason': selectedReason,
+                                'additionalDetails': detailsController.text.trim(),
+                              };
+                              
+                              // ✅ FIX: Grab the messenger BEFORE we do any async work or pop the modal
+                              final messenger = ScaffoldMessenger.of(context);
+                              
+                              final response = await HotelApiService().createReport(payload);
+                              
+                              if (mounted) {
+                                Navigator.pop(ctx); // Close modal
+                                
+                                // Show message using the cached messenger
+                                if (response.isSuccess) {
+                                  messenger.showSnackBar(const SnackBar(content: Text('Report submitted successfully. Thank you.'), backgroundColor: Colors.green));
+                                } else {
+                                  messenger.showSnackBar(SnackBar(content: Text(response.message), backgroundColor: Colors.redAccent));
+                                }
+                              }
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 18),
+                              elevation: 4,
+                              shadowColor: Colors.redAccent.withOpacity(0.4),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                            ),
+                            child: isSubmitting 
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
+                                : Text("Submit Report", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   // --- BUILD UI ---
 
   @override
@@ -636,33 +795,63 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 ),
               ),
 
-            // MODERN INDICATOR
+            // MODERN INDICATOR (Max 3 Dots + Counter)
             if (widget.property.images.length > 1)
               Positioned(
-                bottom: 45, // Moved up to account for the overlapping container
+                bottom: 45,
                 left: 0,
                 right: 0,
                 child: Center(
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(24),
                     child: BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.3),
-                          borderRadius: BorderRadius.circular(20),
+                          color: Colors.black.withOpacity(0.4),
+                          borderRadius: BorderRadius.circular(24),
                         ),
-                        child: SmoothPageIndicator(
-                          controller: _pageController,
-                          count: widget.property.images.length,
-                          effect: ExpandingDotsEffect(
-                            dotColor: Colors.white.withOpacity(0.5),
-                            activeDotColor: Colors.white,
-                            dotHeight: 6,
-                            dotWidth: 6,
-                            expansionFactor: 3,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SmoothPageIndicator(
+                              controller: _pageController,
+                              count: widget.property.images.length > 3 ? 3 : widget.property.images.length,
+                              onDotClicked: (index) {
+                                _pageController.animateToPage(
+                                  index,
+                                  duration: const Duration(milliseconds: 300),
+                                  curve: Curves.easeInOut,
+                                );
+                              },
+                              effect: ExpandingDotsEffect(
+                                dotColor: Colors.white.withOpacity(0.5),
+                                activeDotColor: Colors.white,
+                                dotHeight: 6,
+                                dotWidth: 6,
+                                expansionFactor: 3,
+                              ),
+                            ),
+                            if (widget.property.images.length > 3) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(0.2),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  "+${widget.property.images.length - 3}",
+                                  style: GoogleFonts.poppins(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ),
@@ -701,6 +890,8 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                         color: isFav ? Colors.redAccent : Colors.white,
                       );
                     }),
+                    Container(width: 1, height: 20, color: Colors.white.withOpacity(0.3)),
+                    _buildIconForGlassBar(Icons.report_problem_outlined, _showReportModal, color: Colors.amber),
                   ],
                 ),
               ),
@@ -843,6 +1034,47 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
               ],
             ),
             const SizedBox(height: 16),
+            
+            // LISTING STATUS & TYPE BADGES
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: brandBlue.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    widget.property.type.toLowerCase().contains('rent') ? 'For Rent' : 'For Sale',
+                    style: GoogleFonts.poppins(color: brandBlue, fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: 0.5),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: (widget.property.status.toLowerCase() == 'available' || widget.property.status.toLowerCase() == 'published') 
+                        ? Colors.green.withOpacity(0.1) 
+                        : Colors.orange.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    (widget.property.status.toLowerCase() == 'published' || widget.property.status.toLowerCase() == 'active') 
+                        ? 'Available' 
+                        : widget.property.status.toUpperCase().replaceAll('_', ' '),
+                    style: GoogleFonts.poppins(
+                      color: (widget.property.status.toLowerCase() == 'available' || widget.property.status.toLowerCase() == 'published') 
+                          ? Colors.green[700] 
+                          : Colors.orange[700], 
+                      fontSize: 12, 
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.5
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
             
             // PRICE
             Row(
@@ -1039,17 +1271,14 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text("Features",
+          Text("Property Highlights",
               style: GoogleFonts.poppins(
                   fontSize: 20, 
                   fontWeight: FontWeight.w800, 
                   letterSpacing: -0.3, 
                   color: textColor)),
           const SizedBox(height: 16),
-          _buildFeaturesList(theme),
-          
-          const SizedBox(height: 32),
-          _buildAllFeaturesList(theme),
+          _buildUnifiedFeaturesGrid(theme),
 
           customDivider,
 
@@ -1226,71 +1455,87 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
   }
 
-  Widget _buildFeaturesList(ThemeData theme) {
-    final features = widget.property.featuresForUI;
+  Widget _buildUnifiedFeaturesGrid(ThemeData theme) {
     final bool isDark = theme.brightness == Brightness.dark;
-    const Color brandBlue = Color(0xFF0B65E3); // Exact Vibrant Blue
+    const Color brandBlue = Color(0xFF0B65E3);
 
-    final int displayCount = _showAllFeatures ? features.length : 6;
-    final bool hasMore = features.length > 6;
+    final List<Map<String, dynamic>> allItems = [];
 
-    if (features.isEmpty) return const SizedBox.shrink();
+    // Safely extract core properties avoiding 0 or nulls
+    void addIfValid(IconData icon, dynamic value, String suffix) {
+      if (value != null && value.toString().isNotEmpty && value.toString() != '0' && value.toString() != 'null') {
+        allItems.add({'icon': icon, 'label': '${value.toString()} $suffix'.trim()});
+      }
+    }
+
+    final p = widget.property;
+    
+    // Core features
+    addIfValid(Icons.home_work_rounded, p.type, '');
+    
+    // Safe dynamic mapping bypassing strict compile-time checks for optional model fields
+    try { addIfValid(Icons.bed_rounded, (p as dynamic).bedrooms, 'Bedrooms'); } catch (_) {}
+    try { addIfValid(Icons.bathtub_rounded, (p as dynamic).bathrooms, 'Bathrooms'); } catch (_) {}
+    try { addIfValid(Icons.square_foot_rounded, (p as dynamic).landSize ?? (p as dynamic).area, 'sqft'); } catch (_) {}
+    
+    // Dynamic Boolean feature checks
+    try { if ((p as dynamic).electricity == true || (p as dynamic).hasElectricity == true) addIfValid(Icons.bolt_rounded, 'Yes', 'Electricity'); } catch (_) {}
+    try { if ((p as dynamic).water == true || (p as dynamic).waterAvailable == true) addIfValid(Icons.water_drop_rounded, 'Yes', 'Water'); } catch (_) {}
+    try { if ((p as dynamic).roadAccess == true || (p as dynamic).hasRoadAccess == true) addIfValid(Icons.add_road_rounded, 'Yes', 'Road Access'); } catch (_) {}
+    
+    try { addIfValid(Icons.description_rounded, (p as dynamic).ownership ?? (p as dynamic).titleDeed, ''); } catch (_) {}
+    try { addIfValid(Icons.construction_rounded, (p as dynamic).constructionStatus, ''); } catch (_) {}
+
+    // Explicit standard boolean fallbacks from the object
+    try { if (p.hasParking) allItems.add({'icon': Icons.directions_car_rounded, 'label': 'Parking'}); } catch (_) {}
+    try { if (p.waterAvailable) allItems.add({'icon': Icons.water_drop_rounded, 'label': 'Water'}); } catch (_) {}
+
+    // Merge any remaining standard features from featuresForUI, preventing duplicates
+    for (var f in p.featuresForUI) {
+      if (!allItems.any((item) => item['label'].toString().toLowerCase() == f['label'].toString().toLowerCase())) {
+        allItems.add({'icon': f['icon'], 'label': f['label']});
+      }
+    }
+
+    if (allItems.isEmpty) return const SizedBox.shrink();
+
+    final int displayCount = allItems.length > 5 ? 5 : allItems.length;
+    final bool hasMore = allItems.length > 5;
 
     return Wrap(
       spacing: 12,
       runSpacing: 12,
       children: [
-        ...features.take(displayCount).map((f) {
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: brandBlue.withOpacity(0.08), // Soft blue tint
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(f['icon'], color: brandBlue, size: 18),
-                const SizedBox(width: 8),
-                Text(
-                  f['label'],
-                  style: GoogleFonts.poppins(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
-                ),
-              ],
-            ),
-          );
-        }).toList(),
-        if (hasMore && !_showAllFeatures)
+        ...allItems.take(displayCount).map((f) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: isDark ? Colors.grey[800] : brandBlue.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: isDark ? Colors.white.withOpacity(0.05) : Colors.transparent)
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(f['icon'], color: brandBlue, size: 18),
+              const SizedBox(width: 8),
+              Text(f['label'], style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w600, color: isDark ? Colors.white : Colors.black87)),
+            ],
+          ),
+        )),
+        if (hasMore)
           GestureDetector(
-            onTap: () => setState(() => _showAllFeatures = true),
+            onTap: () => _showAllFeaturesBottomSheet(theme, allItems),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: BoxDecoration(
                 color: isDark ? Colors.white : Colors.black,
                 borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: (isDark ? Colors.white : Colors.black).withOpacity(0.15),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  )
-                ]
+                boxShadow: [BoxShadow(color: (isDark ? Colors.white : Colors.black).withOpacity(0.15), blurRadius: 10, offset: const Offset(0, 4))]
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    "+${features.length - 6} More",
-                    style: GoogleFonts.poppins(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.black : Colors.white,
-                    ),
-                  ),
+                  Text("+${allItems.length - 5} More", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.bold, color: isDark ? Colors.black : Colors.white)),
                 ],
               ),
             ),
@@ -1299,109 +1544,53 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
   }
 
-  Widget _buildAllFeaturesList(ThemeData theme) {
+  void _showAllFeaturesBottomSheet(ThemeData theme, List<Map<String, dynamic>> allItems) {
     final bool isDark = theme.brightness == Brightness.dark;
-    const Color brandBlue = Color(0xFF0B65E3);
-
-    final allFeatures = {
-      'Furnished': widget.property.isFurnished,
-      'Has Balcony': widget.property.hasBalcony,
-      'Has Garden': widget.property.hasGarden,
-      'Has Pool': widget.property.hasPool,
-      'Single Floor': widget.property.isSingleFloor,
-      'Has Porch': widget.property.hasPorch,
-      'Has Kitchenette': widget.property.hasKitchenette,
-      'Has Gate': widget.property.hasGate,
-      'Water Available': widget.property.waterAvailable,
-      'Has Meeting Room': widget.property.hasMeetingRoom,
-      'Has Internet': widget.property.hasInternet,
-      'Has Parking': widget.property.hasParking,
-      'Is Fenced': widget.property.hasFence,
-      'Has Shopfront': widget.property.hasShopfront,
-      'Has Storage': widget.property.hasStorage,
-      'Has Restroom': widget.property.hasRestroom,
-      'Has Stage/Podium': widget.property.hasStage,
-      'Has Air Conditioning': widget.property.hasAirConditioning,
-      'Has Food Court': widget.property.hasFoodCourt,
-      'Has Security': widget.property.hasSecurity,
-      'Has Elevators': widget.property.hasElevators,
-    };
-    final availableFeatures = allFeatures.entries.where((entry) => entry.value == true).toList();
-
-    if (availableFeatures.isEmpty) return const SizedBox.shrink();
-
-    final int showCount = _showAllAmenities ? availableFeatures.length : 6;
-    final bool hasMore = availableFeatures.length > 6;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Amenities',
-            style: GoogleFonts.poppins(fontSize: 20, fontWeight: FontWeight.w800, color: theme.textTheme.bodyLarge?.color)),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 12.0,
-          runSpacing: 12.0,
-          children: [
-            ...availableFeatures.take(showCount).map((feature) {
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: isDark ? Colors.grey[800] : Colors.grey[100],
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: isDark ? Colors.white.withOpacity(0.05) : Colors.black.withOpacity(0.04)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.check_circle_rounded, color: brandBlue, size: 18),
-                    const SizedBox(width: 8),
-                    Text(
-                      feature.key, 
-                      style: GoogleFonts.poppins(
-                        fontSize: 13, 
-                        fontWeight: FontWeight.w600, 
-                        color: isDark ? Colors.white : Colors.black87
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }).toList(),
-            if (hasMore && !_showAllAmenities)
-              GestureDetector(
-                onTap: () => setState(() => _showAllAmenities = true),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isDark ? Colors.white : Colors.black,
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: (isDark ? Colors.white : Colors.black).withOpacity(0.15),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      )
-                    ]
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            height: MediaQuery.of(context).size.height * 0.7,
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: isDark ? Colors.black.withOpacity(0.85) : Colors.white.withOpacity(0.95),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(child: Container(width: 48, height: 5, margin: const EdgeInsets.only(bottom: 24), decoration: BoxDecoration(color: Colors.grey[500], borderRadius: BorderRadius.circular(10)))),
+                Text("All Property Features", style: GoogleFonts.poppins(fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: -0.5, color: isDark ? Colors.white : Colors.black)),
+                const SizedBox(height: 24),
+                Expanded(
+                  child: ListView.separated(
+                    physics: const BouncingScrollPhysics(),
+                    itemCount: allItems.length,
+                    separatorBuilder: (_, __) => Divider(color: isDark ? Colors.white24 : Colors.grey[300], height: 24),
+                    itemBuilder: (ctx, i) {
+                      return Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12), 
+                            decoration: BoxDecoration(color: const Color(0xFF0B65E3).withOpacity(0.1), shape: BoxShape.circle), 
+                            child: Icon(allItems[i]['icon'], color: const Color(0xFF0B65E3), size: 24)
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(child: Text(allItems[i]['label'], style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w600, color: isDark ? Colors.white : Colors.black))),
+                        ],
+                      );
+                    }
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        "+${availableFeatures.length - 6} More",
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? Colors.black : Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-          ]
+                )
+              ],
+            ),
+          ),
         ),
-      ],
+      )
     );
   }
 
@@ -1983,17 +2172,43 @@ class _BookingFormSheetState extends State<_BookingFormSheet> {
   final _timeController = TextEditingController();
   bool _isBooking = false;
 
-  // --- UPDATED SUBMIT LOGIC: SAVE TO DB + CONDITIONAL ACTION ---
+  // --- DEBUG HELPER ---
+  void _showDebugAlert(String title, String message) {
+    if (!mounted) return;
+    showDialog(
+      context: widget.scaffoldContext,
+      builder: (ctx) => AlertDialog(
+        title: Text(title, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+        content: SingleChildScrollView(child: Text(message, style: const TextStyle(fontSize: 12))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("CLOSE"))
+        ],
+      ),
+    );
+  }
+
+  // --- UPDATED SUBMIT LOGIC: SAVE TO DB + DEBUG CATCHER ---
   Future<void> _submitBooking() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate()) {
+      _showDebugAlert("DEBUG: VALIDATION", "Form validation failed. Please fill all required fields.");
+      return;
+    }
 
     final currentUser = FirebaseAuth.instance.currentUser;
-    if (currentUser == null) return;
+    if (currentUser == null) {
+      _showDebugAlert("DEBUG: AUTH ERROR", "You are not logged in. Firebase Auth returned null.");
+      return;
+    }
 
     setState(() => _isBooking = true);
 
+    // Generate a unique ID to satisfy database constraints
+    final String generatedId = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+
     // 1. SAVE TO DATABASE (FOR BOTH PRO AND FREE)
     final requestData = {
+      '_id': generatedId, 
+      // Removed 'hotelId' so the API strictly routes this to the tour_requests table
       'agentId': widget.property.agentId,
       'propertyName': widget.property.title,
       'propertyId': widget.property.id,
@@ -2008,17 +2223,12 @@ class _BookingFormSheetState extends State<_BookingFormSheet> {
 
     try {
       // ✅ API FIX: Send booking securely to Supabase via Next.js
-      final success = await ApiService.createTourRequest(requestData);
+      await ApiService.createTourRequest(requestData);
       
-      if (!success) {
-        throw Exception("Failed to submit request to server.");
-      }
-
       if (mounted) Navigator.of(context).pop(); // Close the sheet
 
       // 2. ROUTE WHATSAPP DYNAMICALLY (PRO -> Agent, FREE -> GuriUp)
-      String targetPhone =
-          "252653227084"; // Default GuriUp Fallback for Free Agents
+      String targetPhone = "252653227084"; // Default GuriUp Fallback for Free Agents
 
       if (widget.isAgentPro) {
         if (widget.property.contactPhone != null &&
@@ -2057,10 +2267,7 @@ class _BookingFormSheetState extends State<_BookingFormSheet> {
         _showSuccessPopup();
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(widget.scaffoldContext)
-            .showSnackBar(SnackBar(content: Text('Error: $e')));
-      }
+      _showDebugAlert("DEBUG: EXCEPTION CAUGHT", e.toString());
     } finally {
       if (mounted) setState(() => _isBooking = false);
     }

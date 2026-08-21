@@ -146,16 +146,14 @@ class LatestPropertyCard extends StatelessWidget {
           displayAgentName = liveData['agencyName'] ?? liveData['businessName'] ?? liveData['name'] ?? property.agentName;
         }
 
-        // ✅ LAYOUT BUILDER FOR ULTIMATE RESPONSIVENESS
         return LayoutBuilder(
           builder: (context, constraints) {
-            // Check if card is inside a bounded height (Grid) or unbounded (List)
             final bool isConstrained = constraints.maxHeight != double.infinity;
             
             Widget imageSection = Container(
-              padding: const EdgeInsets.all(5), // ✨ Creates the gap/space between the blue stroke and the image!
+              padding: const EdgeInsets.all(5),
               decoration: BoxDecoration(
-                color: theme.cardColor, // Ensures the gap is the card's background color
+                color: theme.cardColor,
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(
                   color: Colors.blue, 
@@ -163,7 +161,7 @@ class LatestPropertyCard extends StatelessWidget {
                 ),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(19), // Adjusted to fit perfectly inside the new gap
+                borderRadius: BorderRadius.circular(19),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -177,7 +175,6 @@ class LatestPropertyCard extends StatelessWidget {
                         memCacheWidth: 600,
                       ),
                     ),
-                    // Smooth gradient overlay
                     Container(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -193,7 +190,6 @@ class LatestPropertyCard extends StatelessWidget {
                       ),
                     ),
                     
-                    // FEATURED TAG
                     if (isPro)
                       Positioned(
                         top: 12,
@@ -233,7 +229,6 @@ class LatestPropertyCard extends StatelessWidget {
                         ),
                       ),
 
-                    // FOR RENT / SALE & TYPE TAG
                     Positioned(
                       bottom: 12,
                       left: 12,
@@ -291,7 +286,6 @@ class LatestPropertyCard extends StatelessWidget {
                       ),
                     ),
 
-                    // FAVORITE BUTTON
                     Positioned(
                       top: 12,
                       right: 12,
@@ -336,13 +330,12 @@ class LatestPropertyCard extends StatelessWidget {
             );
 
             Widget infoSection = Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6), // ✅ Tighter outer padding
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: isConstrained ? MainAxisAlignment.spaceBetween : MainAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.start, 
                 mainAxisSize: isConstrained ? MainAxisSize.max : MainAxisSize.min,
                 children: [
-                  // Title & Location
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -351,23 +344,23 @@ class LatestPropertyCard extends StatelessWidget {
                         style: GoogleFonts.poppins(
                           color: textColor,
                           fontWeight: FontWeight.bold,
-                          fontSize: 15,
+                          fontSize: 14,
                           letterSpacing: -0.2,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2), // ✅ Tighter gap
                       Row(
                         children: [
-                          Icon(Icons.location_on_rounded, color: subTextColor, size: 13),
+                          Icon(Icons.location_on_rounded, color: subTextColor, size: 12),
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
                               "${property.area}, ${property.city}",
                               style: GoogleFonts.poppins(
                                 color: subTextColor,
-                                fontSize: 12,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w500
                               ),
                               overflow: TextOverflow.ellipsis,
@@ -378,54 +371,54 @@ class LatestPropertyCard extends StatelessWidget {
                     ],
                   ),
                   
-                  if (!isConstrained) const SizedBox(height: 10),
+                  const SizedBox(height: 6), // ✅ Tighter gap
 
                   // FEATURE PILLS
                   Wrap(
-                    spacing: 8.0,
-                    runSpacing: 8.0,
+                    spacing: 6.0,
+                    runSpacing: 4.0,
                     children: property.featuresForUI.take(2).map((feature) {
                       return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                         decoration: BoxDecoration(
                           color: isDarkMode ? Colors.white.withOpacity(0.05) : theme.primaryColor.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(6),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(feature['icon'], size: 12, color: theme.primaryColor),
-                            const SizedBox(width: 6),
+                            Icon(feature['icon'], size: 11, color: theme.primaryColor),
+                            const SizedBox(width: 4),
                             Text(feature['label'],
-                                style: GoogleFonts.poppins(fontSize: 10, color: textColor, fontWeight: FontWeight.w600)),
+                                style: GoogleFonts.poppins(fontSize: 9, color: textColor, fontWeight: FontWeight.w600)),
                           ],
                         ),
                       );
                     }).toList(),
                   ),
 
-                  if (!isConstrained) const SizedBox(height: 10),
+                  const SizedBox(height: 6), // ✅ Tighter gap
 
                   // AGENT INFO
                   Row(
                     children: [
                       CircleAvatar(
-                        radius: 12,
+                        radius: 10,
                         backgroundColor: isDarkMode ? Colors.grey[800] : Colors.grey[200],
                         backgroundImage: (property.agentPhoto != null && property.agentPhoto!.trim().isNotEmpty)
                             ? NetworkImage(property.agentPhoto!)
                             : null,
                         child: (property.agentPhoto == null || property.agentPhoto!.trim().isEmpty)
-                            ? Icon(Icons.person, size: 14, color: subTextColor)
+                            ? Icon(Icons.person, size: 12, color: subTextColor)
                             : null,
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       Flexible(
                         child: Text(
                           displayAgentName,
                           style: GoogleFonts.poppins(
                             fontWeight: FontWeight.w600,
-                            fontSize: 11,
+                            fontSize: 10,
                             color: textColor,
                           ),
                           maxLines: 1,
@@ -433,11 +426,12 @@ class LatestPropertyCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      if (isPro) const Icon(Icons.verified, size: 14, color: Colors.blue)
+                      if (isPro) const Icon(Icons.verified, size: 12, color: Colors.blue)
                     ],
                   ),
 
-                  if (!isConstrained) const SizedBox(height: 12),
+                  if (isConstrained) const Spacer(), // ✅ Pushes Price & Button to the absolute bottom!
+                  if (!isConstrained) const SizedBox(height: 6),
 
                   // PRICE & BUTTON
                   Column(
@@ -446,10 +440,10 @@ class LatestPropertyCard extends StatelessWidget {
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', ''),
+                          property.displayPrice.replaceAll('/ night', '').replaceAll('/ mo', '/mo'),
                           style: GoogleFonts.poppins(
                             color: theme.primaryColor,
-                            fontSize: 18,
+                            fontSize: 16,
                             fontWeight: FontWeight.w900,
                             height: 1.0,
                           ),
@@ -461,23 +455,23 @@ class LatestPropertyCard extends StatelessWidget {
                           child: Text(
                             property.originalPriceDisplay,
                             style: GoogleFonts.poppins(
-                              fontSize: 11,
+                              fontSize: 10,
                               decoration: TextDecoration.lineThrough,
                               color: subTextColor,
                               height: 1.2,
                             ),
                           ),
-                        ),
-                      const SizedBox(height: 8),
+                        )
+                      else
+                        const SizedBox(height: 4), // ✅ Tighter gap between price and button
                       
                       if (isRented)
                         Container(
-                          width: constraints.maxWidth * 0.45, // Responsive Width
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                           decoration: BoxDecoration(
                             color: Colors.red.withOpacity(0.1),
                             border: Border.all(color: Colors.red.withOpacity(0.3)),
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(14),
                           ),
                           alignment: Alignment.center,
                           child: Text('Rented',
@@ -487,32 +481,28 @@ class LatestPropertyCard extends StatelessWidget {
                                   fontSize: 11)),
                         )
                       else
-                        SizedBox(
-                          width: constraints.maxWidth * 0.45, // Responsive Width
-                          child: ElevatedButton(
-                            onPressed: () {
-                              Navigator.of(context).push(MaterialPageRoute(
-                                builder: (context) => PropertyDetailScreen(property: property),
-                              ));
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: theme.primaryColor,
-                              foregroundColor: Colors.white,
-                              elevation: 4,
-                              shadowColor: theme.primaryColor.withOpacity(0.3),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 0),
-                              minimumSize: const Size(0, 32),
-                            ),
-                            child: Text(
-                            property.isForSale
-                                  ? context.tr('buy') ?? 'Buy'
-                                  : context.tr('rent') ?? 'Rent',
-                              style: GoogleFonts.poppins(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.5),
-                            ),
+                        ElevatedButton(
+                          onPressed: () {
+                            Navigator.of(context).push(MaterialPageRoute(
+                              builder: (context) => PropertyDetailScreen(property: property),
+                            ));
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: theme.primaryColor,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)), // ✅ Nice pill shape
+                            padding: const EdgeInsets.symmetric(vertical: 0, horizontal: 24),
+                            minimumSize: const Size(0, 32), // ✅ Tighter button height
+                          ),
+                          child: Text(
+                          property.isForSale
+                                ? context.tr('buy') ?? 'Buy'
+                                : context.tr('rent') ?? 'Rent',
+                            style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.5),
                           ),
                         ),
                     ],
@@ -530,7 +520,6 @@ class LatestPropertyCard extends StatelessWidget {
               },
               child: Container(
                 width: double.infinity,
-                // ✨ MODERN UPDATE: Padding inside the card to create the gap between the card edge and the image
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: theme.cardColor,
@@ -550,20 +539,18 @@ class LatestPropertyCard extends StatelessWidget {
                   ],
                 ),
                 child: isConstrained
-                    // Grid Mode: Stretches flexibly inside boundaries
                     ? Column(
                         children: [
-                          Expanded(flex: 40, child: imageSection), // Image takes 40%
-                          const SizedBox(height: 8), // Gap between image and text
-                          Expanded(flex: 60, child: infoSection),  // Content gets 60%
+                          Expanded(flex: 45, child: imageSection), // ✅ Exact 45% fit
+                          const SizedBox(height: 4), // ✅ Tighter gap
+                          Expanded(flex: 55, child: infoSection),  // ✅ Exact 55% fit with Spacer inside
                         ],
                       )
-                    // List Mode: Uses aspect ratio for image and natural height for content
                     : Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           AspectRatio(aspectRatio: 16 / 11, child: imageSection),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 4),
                           infoSection,
                         ],
                       ),

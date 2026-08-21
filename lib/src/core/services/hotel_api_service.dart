@@ -418,7 +418,40 @@ class HotelApiService {
       final uri = Uri.parse('$_baseUrl/bookings');
       final headers = await _getHeaders(isJson: true);
 
-      final response = await http.post(uri, headers: headers, body: jsonEncode(bookingPayload));
+      // ✅ FIX: The Ultimate Supabase Schema Filter
+      final Map<String, dynamic> cleanPayload = Map<String, dynamic>.from(bookingPayload);
+      
+      // 1. Map Flutter's camelCase variables to your DB's lowercase columns
+      if (cleanPayload.containsKey('paymentMethod')) {
+        cleanPayload['paymentmethod'] = cleanPayload.remove('paymentMethod');
+      }
+      if (cleanPayload.containsKey('specialRequests')) {
+        cleanPayload['specialrequests'] = cleanPayload.remove('specialRequests');
+      }
+
+      // 2. Define exactly what is in your DB dump
+      final allowedKeys = {
+        '_id', 'hotelId', 'hotelName', 'userId', 'name', 'phone', 'roomId', 
+        'checkIn', 'checkOut', 'adults', 'children', 'roomCount', 'status', 
+        'source', 'createdAt', 'userPhone', 'userName', 'checkInDate', 'roomName', 
+        'totalAmount', 'checkOutDate', 'roomsBooked', 'paymentStatus', 'systemNote', 
+        'updatedAt', 'createdBy', 'guestPhone', 'roomTypeName', 'guestName', 
+        'isApproved', 'paymentmethod', 'specialrequests', 'physicalroomid', 
+        'physicalRoomId', 'assignedRoomNumber', 'id' // 'id' allowed as a fallback
+      };
+
+      // 3. Strictly scrub ANYTHING that isn't in your database (like 'roomsRequested')
+      cleanPayload.removeWhere((key, value) => !allowedKeys.contains(key));
+
+      final response = await http.post(
+        uri, 
+        headers: headers, 
+        body: jsonEncode(cleanPayload, toEncodable: (item) {
+          if (item.runtimeType.toString() == 'Timestamp') return (item as dynamic)?.toDate()?.toIso8601String();
+          if (item is DateTime) return item?.toIso8601String();
+          return item.toString();
+        })
+      );
 
       if (response.statusCode == 201 || response.statusCode == 200) {
         final Map<String, dynamic> body = jsonDecode(response.body);
@@ -861,6 +894,23 @@ class HotelApiService {
       return ApiResponse.error(_parseErrorMessage(response), statusCode: response.statusCode);
     } catch (e) {
       return ApiResponse.error("Delete Exception: $e");
+    }
+  }
+
+  /// 🚩 Submits a Report for a Hotel
+  Future<ApiResponse<void>> createReport(Map<String, dynamic> reportPayload) async {
+    try {
+      final uri = Uri.parse('$_baseUrl/reports');
+      final headers = await _getHeaders(isJson: true);
+      
+      final response = await http.post(uri, headers: headers, body: jsonEncode(reportPayload));
+      
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return ApiResponse.success(null, message: 'Report submitted successfully.');
+      }
+      return ApiResponse.error(_parseErrorMessage(response), statusCode: response.statusCode);
+    } catch (e) {
+      return ApiResponse.error("Network Exception: $e");
     }
   }
 }

@@ -25,6 +25,7 @@ class Property {
 
   // --- Pricing ---
   final num price;
+  final String currency;
   final bool isForSale;
   final num discountPrice;
   final bool hasDiscount;
@@ -103,6 +104,7 @@ class Property {
     required this.planTier,
     this.planExpiryDate,
     required this.price,
+    required this.currency,
     required this.isForSale,
     required this.discountPrice,
     required this.hasDiscount,
@@ -188,9 +190,19 @@ class Property {
     return null;
   }
 
+  String _getCurrencySymbol(String code) {
+    final String upperCode = code.toUpperCase();
+    const symbols = {
+      'KES': 'KSh', 'ETB': 'Br', 'TZS': 'TSh', 'UGX': 'USh',
+      'SOS': 'Sh', 'SLSH': 'Slsh', 'ZAR': 'R', 'NGN': '₦',
+      'GHS': 'GH₵', 'RWF': 'FRw', 'USD': '\$', 'EUR': '€', 'GBP': '£'
+    };
+    return symbols[upperCode] ?? code;
+  }
+
   String get displayPrice {
-    final format =
-        NumberFormat.currency(locale: 'en_US', symbol: '\$', decimalDigits: 0);
+    final symbol = _getCurrencySymbol(currency);
+    final format = NumberFormat.currency(locale: 'en_US', symbol: '$symbol ', decimalDigits: 0);
     final priceToFormat = hasValidDiscount ? discountPrice : price;
     if (isForSale) {
       return format.format(priceToFormat);
@@ -202,8 +214,8 @@ class Property {
   bool get hasValidDiscount => hasDiscount && discountPrice > 0;
 
   String get originalPriceDisplay {
-    final format =
-        NumberFormat.currency(locale: 'en_US', symbol: '\$', decimalDigits: 0);
+    final symbol = _getCurrencySymbol(currency);
+    final format = NumberFormat.currency(locale: 'en_US', symbol: '$symbol ', decimalDigits: 0);
     return format.format(price);
   }
 
@@ -290,6 +302,7 @@ class Property {
       planExpiryDate: (data['planExpiryDate'] as Timestamp?)?.toDate(),
 
       price: (data['price'] as num?) ?? 0,
+      currency: data['currency']?.toString() ?? '\$',
       isForSale: data['isForSale'] ?? false,
       discountPrice: (data['discountPrice'] as num?) ?? 0,
       hasDiscount: data['hasDiscount'] ?? false,
@@ -376,6 +389,7 @@ class Property {
       planTier: data['agentPlanTier'] ?? data['planTier'] ?? 'free',
       planExpiryDate: data['planExpiryDate'] != null ? DateTime.tryParse(data['planExpiryDate']) : null,
       price: (data['price'] as num?) ?? 0,
+      currency: data['currency']?.toString() ?? 'USD',
       isForSale: data['isForSale'] ?? data['is_for_sale'] ?? false,
       discountPrice: (data['discountPrice'] ?? data['discount_price'] as num?) ?? 0,
       hasDiscount: data['hasDiscount'] ?? data['has_discount'] ?? false,

@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:guriup/src/core/language_provider.dart'; // For translations
 import 'package:guriup/src/core/services/hotel_api_service.dart';
+import 'package:guriup/src/features/admin/screens/newdash/addhotel1.dart';
 
 // IMPORTANT: Update these imports to match your actual file structure
 import 'package:guriup/src/features/admin/screens/newdash/edithotel1.dart';
@@ -337,9 +338,8 @@ class _HotelAdminProfileScreenState extends State<HotelAdminProfileScreen> {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (_) => AddEditHotelScreen(
+                              builder: (_) => AddHotelPage(
                                 hotelId: widget.hotelId,
-                                hotelData: widget.hotelData,
                               ),
                             ),
                           );

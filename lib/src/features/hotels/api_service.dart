@@ -289,7 +289,7 @@ class ApiService {
       final user = FirebaseAuth.instance.currentUser;
       final idToken = user != null ? await user.getIdToken() : '';
       final response = await http.get(
-        Uri.parse('$baseUrl/bookings?agentId=$agentId'),
+        Uri.parse('$baseUrl/tours?agentId=$agentId'), // ✅ FIX: Points to new tours endpoint
         headers: {'Authorization': 'Bearer $idToken'},
       );
       if (response.statusCode == 200) {
@@ -309,18 +309,25 @@ class ApiService {
     try {
       final user = FirebaseAuth.instance.currentUser;
       final idToken = user != null ? await user.getIdToken() : '';
+      
+      // ✅ FIX: Point directly to the dedicated tours endpoint
       final response = await http.post(
-        Uri.parse('$baseUrl/bookings'),
+        Uri.parse('$baseUrl/tours'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $idToken',
         },
         body: jsonEncode(requestData),
       );
-      return response.statusCode == 200 || response.statusCode == 201;
+      
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return true;
+      } else {
+        throw Exception('Backend Error (${response.statusCode}):\n${response.body}');
+      }
     } catch (e) {
       debugPrint('API Error (createTourRequest): $e');
-      return false;
+      throw e; 
     }
   }
 
@@ -502,5 +509,25 @@ class ApiService {
     }
   }
 
-  
+  /// 🚩 Submits a Report (Property/Hotel/Agent)
+  static Future<bool> createReport(Map<String, dynamic> reportPayload) async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      final idToken = user != null ? await user.getIdToken() : '';
+      
+      final response = await http.post(
+        Uri.parse('$baseUrl/reports'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $idToken',
+        },
+        body: jsonEncode(reportPayload),
+      );
+      
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (e) {
+      debugPrint('API Error (createReport): $e');
+      return false;
+    }
+  }
 }

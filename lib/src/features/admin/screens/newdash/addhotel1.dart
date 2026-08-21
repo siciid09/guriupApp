@@ -24,7 +24,8 @@ import 'package:uuid/uuid.dart';
 import 'subscription_provider.dart';
 
 class AddHotelPage extends StatefulWidget {
-  const AddHotelPage({super.key});
+  final String? hotelId; // ✅ ADDED: Accept optional hotel ID for Edit Mode
+  const AddHotelPage({super.key, this.hotelId});
 
   @override
   State<AddHotelPage> createState() => _AddHotelPageState();
@@ -48,32 +49,66 @@ class _AddHotelPageState extends State<AddHotelPage> {
   final _slugController = TextEditingController();
   bool _slugManuallyEdited = false;
   final _descriptionController = TextEditingController();
+  final _shortDescriptionController = TextEditingController(); // NEW
   final _roomsCountController = TextEditingController();
   final _pricePerNightController = TextEditingController();
+  final _countryController = TextEditingController(text: 'Somalia'); // NEW
   final _cityController = TextEditingController();
   final _areaController = TextEditingController();
+  final _addressController = TextEditingController(); // NEW
+  final _landmarkController = TextEditingController(); // NEW
   final _latController = TextEditingController();
   final _lonController = TextEditingController();
 
   // Video Link
   final _videoUrlController = TextEditingController();
 
-  // Contact
+  // Contact & Settings
   final _phoneCallController = TextEditingController();
+  final _reservationsPhoneController = TextEditingController(); // NEW
   final _phoneWhatsappController = TextEditingController();
   final _phoneManagerController = TextEditingController();
+  final _emailController = TextEditingController(); // NEW
   final _websiteController = TextEditingController();
+  final _receptionOpensController = TextEditingController(); // NEW
+  final _receptionClosesController = TextEditingController(); // NEW
+  final _accessibilityNotesController = TextEditingController(); // NEW
 
-  // Policies
-  final _checkInTimeController = TextEditingController();
-  final _checkOutTimeController = TextEditingController();
-  final _cancellationPolicyController = TextEditingController();
-
-  // Payment Method Input (Temporary holder for text)
+  // Policies & Payments
+  final _additionalRulesController = TextEditingController(); // NEW
+  final _freeCancellationDaysController = TextEditingController(); // NEW
+  final _cancellationChargeController = TextEditingController(); // NEW
+  final _noShowChargeController = TextEditingController(); // NEW
+  final _cancellationDetailsController = TextEditingController(); // NEW
+  final _depositAmountController = TextEditingController(); // NEW
   final _paymentInputController = TextEditingController();
+
+  // --- DROPDOWN STATES (WEB ALIGNMENT) ---
+  String _currency = 'USD';
+  String _visibility = 'Published';
+  String _instantBooking = 'Enabled';
+  String _receptionAvailability = '24-hour reception';
+  String _checkInTime = '02:00 PM';
+  String _checkOutTime = '11:00 AM';
+  String _earlyCheckIn = 'Available';
+  String _lateCheckOut = 'Available';
+  String _smokingPolicy = 'Non-smoking';
+  String _petsPolicy = 'Pets not allowed';
+  String _childrenPolicy = 'Children welcome';
+  String _idRequirement = 'Government-issued ID required';
+  String _defaultCancellationPolicy = 'Flexible';
+  String _depositRequired = 'No';
+  String _depositType = 'Percentage';
+
+  // --- MULTI-SELECT LISTS ---
+  List<String> _contactPreferences = ['Phone', 'WhatsApp'];
+  List<String> _languages = ['English', 'Somali'];
+  List<String> _highlights = [];
 
   // --- STATE ---
   List<XFile> _selectedImages = [];
+  List<String> _existingImages = []; // ✅ ADDED: To track images already in cloud
+  bool _isFetchingHotel = false;     // ✅ ADDED: Edit mode loading state
   final ImagePicker _picker = ImagePicker();
   int _starRating = 3;
   String _selectedHotelType = 'Hotel';
@@ -230,6 +265,123 @@ class _AddHotelPageState extends State<AddHotelPage> {
     super.initState();
     _fetchUserPlan();
     _nameController.addListener(_onNameChanged);
+    if (widget.hotelId != null) {
+      _fetchHotelData();
+    }
+  }
+
+  // ✅ ADDED: Logic to populate form if we are editing an existing hotel
+  Future<void> _fetchHotelData() async {
+    setState(() => _isFetchingHotel = true);
+    try {
+      final response = await HotelApiService().getHotelById(widget.hotelId!);
+      if (response.isSuccess && response.data != null) {
+        final data = response.data!;
+        setState(() {
+          _nameController.text = data['name'] ?? '';
+          _slugController.text = data['slug'] ?? '';
+          _slugManuallyEdited = true;
+          _selectedHotelType = data['type'] ?? 'Hotel';
+          _descriptionController.text = data['description'] ?? '';
+          _shortDescriptionController.text = data['shortDescription'] ?? '';
+          _currency = data['currency'] ?? 'USD';
+          _pricePerNightController.text = (data['pricePerNight'] ?? '').toString();
+          _roomsCountController.text = (data['roomsCount'] ?? '').toString();
+          _starRating = (data['rating'] ?? 3).toInt();
+          _videoUrlController.text = data['videoUrl'] ?? '';
+          
+          if (data['images'] != null) {
+            _existingImages = List<String>.from(data['images']);
+          }
+
+          if (data['location'] != null) {
+            _countryController.text = data['location']['country'] ?? 'Somalia';
+            _cityController.text = data['location']['city'] ?? '';
+            _areaController.text = data['location']['area'] ?? '';
+            _addressController.text = data['location']['address'] ?? '';
+            _landmarkController.text = data['location']['landmark'] ?? '';
+            _latController.text = data['location']['latDisplay'] ?? '';
+            _lonController.text = data['location']['lngDisplay'] ?? '';
+            if (_latController.text.isNotEmpty && _lonController.text.isNotEmpty) {
+              _pickedLocation = LatLng(double.parse(_latController.text), double.parse(_lonController.text));
+            }
+          }
+          
+          if (data['contact'] != null) {
+            _phoneCallController.text = data['contact']['phoneCall'] ?? '';
+            _reservationsPhoneController.text = data['contact']['reservationsPhone'] ?? '';
+            _phoneWhatsappController.text = data['contact']['phoneWhatsapp'] ?? '';
+            _phoneManagerController.text = data['contact']['phoneManager'] ?? '';
+            _emailController.text = data['contact']['email'] ?? '';
+            _websiteController.text = data['contact']['website'] ?? '';
+            if (data['contact']['contactPreferences'] != null) {
+              _contactPreferences = List<String>.from(data['contact']['contactPreferences']);
+            }
+            _receptionAvailability = data['contact']['receptionAvailability'] ?? '24-hour reception';
+            _receptionOpensController.text = data['contact']['receptionOpens'] ?? '';
+            _receptionClosesController.text = data['contact']['receptionCloses'] ?? '';
+          }
+          
+          if (data['policies'] != null) {
+            _checkInTime = data['policies']['checkInTime'] ?? '02:00 PM';
+            _checkOutTime = data['policies']['checkOutTime'] ?? '11:00 AM';
+            _earlyCheckIn = data['policies']['earlyCheckIn'] ?? 'Available';
+            _lateCheckOut = data['policies']['lateCheckOut'] ?? 'Available';
+            _smokingPolicy = data['policies']['smokingPolicy'] ?? 'Non-smoking';
+            _petsPolicy = data['policies']['petsPolicy'] ?? 'Pets not allowed';
+            _childrenPolicy = data['policies']['children'] ?? 'Children welcome';
+            _idRequirement = data['policies']['idRequirement'] ?? 'Government-issued ID required';
+            _additionalRulesController.text = data['policies']['additionalRules'] ?? '';
+          }
+          
+          if (data['cancellation'] != null) {
+            _defaultCancellationPolicy = data['cancellation']['defaultPolicy'] ?? 'Flexible';
+            _freeCancellationDaysController.text = (data['cancellation']['freeCancellationDays'] ?? '').toString();
+            _cancellationChargeController.text = (data['cancellation']['cancellationCharge'] ?? '').toString();
+            _noShowChargeController.text = (data['cancellation']['noShowCharge'] ?? '').toString();
+            _cancellationDetailsController.text = data['cancellation']['cancellationDetails'] ?? '';
+          }
+
+          if (data['payments'] != null) {
+            if (data['payments']['acceptedMethods'] != null) {
+              _paymentMethods.clear();
+              _paymentMethods.addAll(List<String>.from(data['payments']['acceptedMethods']));
+            }
+            _depositRequired = data['payments']['depositRequired'] ?? 'No';
+            _depositType = data['payments']['depositType'] ?? 'Percentage';
+            _depositAmountController.text = (data['payments']['depositAmount'] ?? '').toString();
+          }
+          
+          if (data['guestInfo'] != null) {
+            if (data['guestInfo']['languages'] != null) {
+              _languages = List<String>.from(data['guestInfo']['languages']);
+            }
+            if (data['guestInfo']['highlights'] != null) {
+              _highlights = List<String>.from(data['guestInfo']['highlights']);
+            }
+          }
+
+          if (data['settings'] != null) {
+            _visibility = data['settings']['visibility'] ?? 'Published';
+            _instantBooking = data['settings']['instantBooking'] ?? 'Enabled';
+          }
+          
+          if (data['accessibility'] != null) {
+            _accessibilityNotesController.text = data['accessibility']['notes'] ?? '';
+          }
+
+          if (data['amenities'] != null) {
+            (data['amenities'] as Map<String, dynamic>).forEach((key, value) {
+              if (value == true) _selectedAmenities[key] = true;
+            });
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint("Error fetching hotel data: $e");
+    } finally {
+      setState(() => _isFetchingHotel = false);
+    }
   }
 
   void _onNameChanged() {
@@ -388,13 +540,27 @@ class _AddHotelPageState extends State<AddHotelPage> {
     );
   }
 
+  // ✅ ADDED: Cloud image permanent deletion
+  Future<void> _deleteExistingImage(String url, int index) async {
+    try {
+      setState(() => _existingImages.removeAt(index));
+      if (url.contains('firebasestorage.googleapis.com')) {
+        final ref = FirebaseStorage.instance.refFromURL(url);
+        await ref.delete();
+      }
+    } catch (e) {
+      debugPrint("Error deleting image from Firebase: $e");
+    }
+  }
+
   Future<void> _pickImages() async {
     // ✅ Uses Global SubscriptionProvider to prevent hacking
     final subProvider =
         Provider.of<SubscriptionProvider>(context, listen: false);
     int maxAllowed =
         _userRole == 'admin' ? 50 : subProvider.limits.maxImagesPerListing;
-    int remainingSlots = maxAllowed - _selectedImages.length;
+    // Calculate slots including existing cloud images
+    int remainingSlots = maxAllowed - (_selectedImages.length + _existingImages.length);
 
     if (remainingSlots <= 0) {
       _showModernUpgradeDialog("$maxAllowed PHOTO LIMIT REACHED");
@@ -467,7 +633,13 @@ class _AddHotelPageState extends State<AddHotelPage> {
   Future<void> _addHotel() async {
     if (!_formKey.currentState!.validate()) return;
 
-    // ✅ FIX: The image empty check was removed to make it optional.
+    // ✅ ADDED: Strict Image Validation (Must have at least one new or existing image)
+    if (_selectedImages.isEmpty && _existingImages.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Please add at least one photo to your gallery."),
+          backgroundColor: Colors.red));
+      return;
+    }
 
     if (_paymentMethods.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -476,9 +648,9 @@ class _AddHotelPageState extends State<AddHotelPage> {
       return;
     }
 
-    // ✅ ENFORCE ACTIVE LISTING LIMIT BEFORE UPLOADING
+    // ✅ ENFORCE ACTIVE LISTING LIMIT BEFORE UPLOADING (Bypass if editing)
     setState(() => _isLoading = true);
-    if (!await _checkListingLimit()) {
+    if (widget.hotelId == null && !await _checkListingLimit()) {
       setState(() => _isLoading = false);
       return;
     }
@@ -498,7 +670,7 @@ class _AddHotelPageState extends State<AddHotelPage> {
 
       // Logic Rule: HoAdmin check (already assigned?)
       if (role == 'hoadmin') {
-        if (userData['managedHotelId'] != null) {
+        if (widget.hotelId == null && userData['managedHotelId'] != null) {
           throw Exception(
               "You are already assigned to a hotel. You cannot create another.");
         }
@@ -507,12 +679,14 @@ class _AddHotelPageState extends State<AddHotelPage> {
       final String newHotelId = const Uuid().v4();
 
       // --- 2. UPLOAD IMAGES (Optimized Parallel Upload) ---
-      final List<String> imageUrls = await Future.wait(
+      final String targetHotelId = widget.hotelId ?? newHotelId;
+      
+      final List<String> newImageUrls = await Future.wait(
         _selectedImages.map((imageFile) async {
           final storageRef = FirebaseStorage.instance
               .ref()
               .child('hotel_images')
-              .child(newHotelId)
+              .child(targetHotelId)
               .child('${DateTime.now().toIso8601String()}_${imageFile.name}');
 
           // ✅ WEB-SAFE FIX: Use readAsBytes instead of dart:io File
@@ -521,6 +695,8 @@ class _AddHotelPageState extends State<AddHotelPage> {
           return await storageRef.getDownloadURL();
         }),
       );
+      
+      final List<String> finalImageUrls = [..._existingImages, ...newImageUrls];
 
       // --- 3. PREPARE COORDINATES (✅ UNLOCKED FOR EVERYONE) ---
       final GeoPoint? coordinates = (_pickedLocation != null)
@@ -545,10 +721,12 @@ class _AddHotelPageState extends State<AddHotelPage> {
         'slug': _slugController.text.trim().toLowerCase(),
         'type': _selectedHotelType,
         'description': _descriptionController.text.trim(),
+        'shortDescription': _shortDescriptionController.text.trim(),
+        'currency': _currency,
         'pricePerNight': int.tryParse(_pricePerNightController.text.trim()) ?? 0,
         'roomsCount': int.tryParse(_roomsCountController.text.trim()) ?? 0,
         'rating': _starRating.toDouble(),
-        'images': imageUrls,
+        'images': finalImageUrls, // ✅ Combined old & new images
         'videoUrl': _isPro ? _videoUrlController.text.trim() : null,
         'hasVideo': _isPro && _videoUrlController.text.trim().isNotEmpty,
         'featured': false,
@@ -557,37 +735,77 @@ class _AddHotelPageState extends State<AddHotelPage> {
         'isPro': _isPro,
         'isVerified': subProvider.limits.hasVerifiedBadge,
         'location': {
+          'country': _countryController.text.trim(),
           'city': _cityController.text.trim(),
           'area': _areaController.text.trim(),
+          'address': _addressController.text.trim(),
+          'landmark': _landmarkController.text.trim(),
           'latDisplay': _latController.text,
           'lngDisplay': _lonController.text,
+          'gpsCoordinates': (_latController.text.isNotEmpty && _lonController.text.isNotEmpty) ? '${_latController.text}, ${_lonController.text}' : null,
         },
-        'amenities': _isPro ? savedAmenities : {},
         'contact': {
           'phoneCall': _phoneCallController.text.trim(),
+          'reservationsPhone': _reservationsPhoneController.text.trim(),
           'phoneWhatsapp': _phoneWhatsappController.text.trim(),
           'phoneManager': _phoneManagerController.text.trim(),
+          'email': _emailController.text.trim(),
           'website': _websiteController.text.trim(),
+          'contactPreferences': _contactPreferences,
+          'receptionAvailability': _receptionAvailability,
+          'receptionOpens': _receptionOpensController.text.trim(),
+          'receptionCloses': _receptionClosesController.text.trim(),
         },
         'policies': {
-          'checkInTime': _checkInTimeController.text.trim(),
-          'checkOutTime': _checkOutTimeController.text.trim(),
-          'cancellation': _cancellationPolicyController.text.trim(),
-          'paymentMethods': _paymentMethods.join(', '),
-          'paymentMethodsList': _paymentMethods,
+          'checkInTime': _checkInTime,
+          'checkOutTime': _checkOutTime,
+          'earlyCheckIn': _earlyCheckIn,
+          'lateCheckOut': _lateCheckOut,
+          'smokingPolicy': _smokingPolicy,
+          'petsPolicy': _petsPolicy,
+          'children': _childrenPolicy,
+          'idRequirement': _idRequirement,
+          'additionalRules': _additionalRulesController.text.trim(),
         },
+        'cancellation': {
+          'defaultPolicy': _defaultCancellationPolicy,
+          'freeCancellationDays': _freeCancellationDaysController.text.trim(),
+          'cancellationCharge': _cancellationChargeController.text.trim(),
+          'noShowCharge': _noShowChargeController.text.trim(),
+          'cancellationDetails': _cancellationDetailsController.text.trim(),
+        },
+        'payments': {
+          'acceptedMethods': _paymentMethods,
+          'depositRequired': _depositRequired,
+          'depositType': _depositType,
+          'depositAmount': _depositAmountController.text.trim(),
+        },
+        'guestInfo': {
+          'languages': _languages,
+          'highlights': _highlights,
+        },
+        'accessibility': {
+          'notes': _accessibilityNotesController.text.trim(),
+        },
+        'settings': {
+          'visibility': _visibility,
+          'instantBooking': _instantBooking,
+        },
+        'amenities': _isPro ? savedAmenities : {},
       };
 
-      // ✅ Send via HotelApiService
-      final response = await HotelApiService().createHotel(payload);
+      // ✅ Send via HotelApiService (Create or Update based on mode)
+      final response = widget.hotelId != null 
+          ? await HotelApiService().updateHotel(widget.hotelId!, payload)
+          : await HotelApiService().createHotel(payload);
 
       if (!response.isSuccess) {
         throw Exception(response.message);
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Hotel added successfully!'),
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(widget.hotelId != null ? 'Hotel updated successfully!' : 'Hotel added successfully!'),
             backgroundColor: Colors.green));
         Navigator.of(context).pop();
       }
@@ -607,14 +825,14 @@ class _AddHotelPageState extends State<AddHotelPage> {
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
-        title: Text("List Your Hotel",
+        title: Text(widget.hotelId != null ? "Edit Your Hotel" : "List Your Hotel",
             style: GoogleFonts.poppins(
                 fontWeight: FontWeight.w600, color: Colors.black)),
         backgroundColor: Colors.white,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.black),
       ),
-      body: _isLoadingPlan
+      body: _isLoadingPlan || _isFetchingHotel
           ? const Center(child: CircularProgressIndicator())
           : Form(
               key: _formKey,
@@ -684,13 +902,15 @@ class _AddHotelPageState extends State<AddHotelPage> {
                     title: "Description",
                     icon: Icons.description,
                     children: [
+                      _buildTextField(_shortDescriptionController, "Short Description (Preview)", icon: Icons.short_text),
+                      const SizedBox(height: 15),
                       TextFormField(
                         controller: _descriptionController,
                         maxLines: 4,
                         maxLength: _isPro ? null : 150,
                         style: GoogleFonts.poppins(),
                         decoration:
-                            _inputDecoration("About the hotel *").copyWith(
+                            _inputDecoration("Full Property Description *").copyWith(
                           helperText: _isPro
                               ? "Unlimited Description"
                               : "Free Plan: Max 150 characters",
@@ -699,6 +919,20 @@ class _AddHotelPageState extends State<AddHotelPage> {
                               fontSize: 12),
                         ),
                         validator: (v) => v!.isEmpty ? "Required" : null,
+                      ),
+                      const SizedBox(height: 15),
+                      DropdownButtonFormField<String>(
+                        value: _currency,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Currency *"),
+                        items: [
+                          'USD', 'SOS', 'SLSH', 'KES', 'ETB', 'DJF', 'AED', 'SAR', 'QAR', 'TRY',
+                          'EUR', 'GBP', 'CAD', 'AUD', 'SEK', 'NOK', 'DKK', 'CHF', 'EGP', 'UGX',
+                          'TZS', 'RWF', 'SDG', 'SSP', 'ZAR', 'NGN', 'GHS', 'KWD', 'OMR', 'CNY'
+                        ]
+                            .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                            .toList(),
+                        onChanged: (val) => setState(() => _currency = val!),
                       ),
                       if (!_isPro)
                         _buildLockedBanner(
@@ -730,9 +964,11 @@ class _AddHotelPageState extends State<AddHotelPage> {
                         ),
                       ),
                       const SizedBox(height: 15),
-                      _buildTextField(
-                          _areaController, "Specific Address / Street *",
-                          icon: Icons.map),
+                      _buildTextField(_countryController, "Country *", icon: Icons.flag),
+                      const SizedBox(height: 15),
+                      _buildTextField(_addressController, "Street Address", icon: Icons.map),
+                      const SizedBox(height: 15),
+                      _buildTextField(_landmarkController, "Landmark (Optional)", icon: Icons.account_balance),
                       // --- END PHASE 2 ---
                       const SizedBox(height: 15),
 
@@ -770,16 +1006,58 @@ class _AddHotelPageState extends State<AddHotelPage> {
                           icon: Icons.phone, isPhone: true),
                       const SizedBox(height: 15),
                       _buildTextField(
+                          _reservationsPhoneController, "Reservations Phone",
+                          icon: Icons.phone_in_talk, isPhone: true),
+                      const SizedBox(height: 15),
+                      _buildTextField(
                           _phoneWhatsappController, "WhatsApp Number *",
                           icon: Icons.message, isPhone: true),
                       const SizedBox(height: 15),
                       _buildTextField(
-                          _phoneManagerController, "Manager Phone *",
+                          _phoneManagerController, "Manager Phone",
                           icon: Icons.person, isPhone: true),
                       const SizedBox(height: 15),
-                      _buildTextField(
-                          _websiteController, "Website / Email (Optional)",
-                          icon: Icons.language),
+                      _buildTextField(_emailController, "Official Email *", icon: Icons.email),
+                      const SizedBox(height: 15),
+                      _buildTextField(_websiteController, "Website URL", icon: Icons.language),
+                      const SizedBox(height: 15),
+                      Text("Guest Contact Preferences", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: ['Phone', 'WhatsApp', 'Email'].map((method) {
+                          return FilterChip(
+                            label: Text(method),
+                            selected: _contactPreferences.contains(method),
+                            onSelected: (bool selected) {
+                              setState(() {
+                                if (selected) _contactPreferences.add(method);
+                                else _contactPreferences.remove(method);
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 15),
+                      DropdownButtonFormField<String>(
+                        value: _receptionAvailability,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Reception Availability"),
+                        items: ['24-hour reception', 'Limited hours']
+                            .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                            .toList(),
+                        onChanged: (val) => setState(() => _receptionAvailability = val!),
+                      ),
+                      if (_receptionAvailability == 'Limited hours') ...[
+                        const SizedBox(height: 15),
+                        Row(
+                          children: [
+                            Expanded(child: _buildTextField(_receptionOpensController, "Opens At (e.g. 08:00 AM)")),
+                            const SizedBox(width: 15),
+                            Expanded(child: _buildTextField(_receptionClosesController, "Closes At (e.g. 10:00 PM)")),
+                          ],
+                        ),
+                      ]
                     ],
                   ),
 
@@ -787,45 +1065,64 @@ class _AddHotelPageState extends State<AddHotelPage> {
                     title: "Hotel Gallery",
                     icon: Icons.photo_library,
                     children: [
-                      if (_selectedImages.isNotEmpty)
+                      if (_existingImages.isNotEmpty || _selectedImages.isNotEmpty)
                         SizedBox(
                           height: 110,
-                          child: ListView.builder(
+                          child: ListView(
                             scrollDirection: Axis.horizontal,
-                            itemCount: _selectedImages.length,
-                            itemBuilder: (context, index) => Padding(
-                              padding: const EdgeInsets.only(right: 10.0),
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  ClipRRect(
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: kIsWeb 
-                                          ? Image.network(
-                                              _selectedImages[index].path,
-                                              width: 110,
-                                              height: 110,
-                                              fit: BoxFit.cover)
-                                          : Image.file(
-                                              File(_selectedImages[index].path),
-                                              width: 110,
-                                              height: 110,
-                                              fit: BoxFit.cover)),
-                                  Positioned(
-                                      top: -5,
-                                      right: -5,
-                                      child: GestureDetector(
-                                          onTap: () => setState(() =>
-                                              _selectedImages.removeAt(index)),
-                                          child: const CircleAvatar(
-                                              backgroundColor: Colors.white,
-                                              radius: 12,
-                                              child: Icon(Icons.close,
-                                                  color: Colors.red,
-                                                  size: 16)))),
-                                ],
-                              ),
-                            ),
+                            children: [
+                              // 1. Existing Cloud Images (Edit Mode)
+                              ..._existingImages.asMap().entries.map((entry) {
+                                int index = entry.key;
+                                String url = entry.value;
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 10.0),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Image.network(url, width: 110, height: 110, fit: BoxFit.cover),
+                                      ),
+                                      Positioned(
+                                        top: -5, right: -5,
+                                        child: GestureDetector(
+                                          onTap: () => _deleteExistingImage(url, index),
+                                          child: const CircleAvatar(backgroundColor: Colors.white, radius: 12, child: Icon(Icons.close, color: Colors.red, size: 16)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                              
+                              // 2. Newly Picked Local Images
+                              ..._selectedImages.asMap().entries.map((entry) {
+                                int index = entry.key;
+                                XFile file = entry.value;
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 10.0),
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: kIsWeb 
+                                            ? Image.network(file.path, width: 110, height: 110, fit: BoxFit.cover)
+                                            : Image.file(File(file.path), width: 110, height: 110, fit: BoxFit.cover),
+                                      ),
+                                      Positioned(
+                                        top: -5, right: -5,
+                                        child: GestureDetector(
+                                          onTap: () => setState(() => _selectedImages.removeAt(index)),
+                                          child: const CircleAvatar(backgroundColor: Colors.white, radius: 12, child: Icon(Icons.close, color: Colors.red, size: 16)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ],
                           ),
                         ),
                       const SizedBox(height: 15),
@@ -925,23 +1222,129 @@ class _AddHotelPageState extends State<AddHotelPage> {
                   ),
 
                   _buildModernSection(
-                    title: "Policies & Payment",
+                    title: "Policies & Cancellation",
                     icon: Icons.policy,
                     children: [
+                      DropdownButtonFormField<String>(
+                        value: _checkInTime,
+                        decoration: _inputDecoration("Check-in Time *"),
+                        items: ['12:00 PM', '01:00 PM', '02:00 PM', '03:00 PM', 'Flexible'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _checkInTime = val!),
+                      ),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: _checkOutTime,
+                        decoration: _inputDecoration("Check-out Time *"),
+                        items: ['10:00 AM', '11:00 AM', '12:00 PM', 'Flexible'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _checkOutTime = val!),
+                      ),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: _smokingPolicy,
+                        decoration: _inputDecoration("Smoking Policy *"),
+                        items: ['Non-smoking', 'Smoking allowed', 'Designated smoking areas'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _smokingPolicy = val!),
+                      ),
+                      const SizedBox(height: 10),
                       Row(
                         children: [
-                          Expanded(
-                              child: _buildTextField(
-                                  _checkInTimeController, "Check-in Time *")),
+                          Expanded(child: DropdownButtonFormField<String>(
+                            value: _earlyCheckIn,
+                            decoration: _inputDecoration("Early Check-In"),
+                            items: ['Available', 'On request', 'Not available'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (val) => setState(() => _earlyCheckIn = val!),
+                          )),
                           const SizedBox(width: 15),
-                          Expanded(
-                              child: _buildTextField(
-                                  _checkOutTimeController, "Check-out Time *")),
+                          Expanded(child: DropdownButtonFormField<String>(
+                            value: _lateCheckOut,
+                            decoration: _inputDecoration("Late Check-Out"),
+                            items: ['Available', 'On request', 'Not available'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (val) => setState(() => _lateCheckOut = val!),
+                          )),
                         ],
                       ),
-                      const SizedBox(height: 15),
-                      _buildTextField(_cancellationPolicyController,
-                          "Cancellation Policy *"),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: _petsPolicy,
+                        decoration: _inputDecoration("Pets Policy"),
+                        items: ['Pets not allowed', 'Pets allowed', 'Pets allowed with charges', 'Service animals only'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _petsPolicy = val!),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(child: DropdownButtonFormField<String>(
+                            value: _childrenPolicy,
+                            decoration: _inputDecoration("Children"),
+                            items: ['Children welcome', 'Adults only (18+)'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (val) => setState(() => _childrenPolicy = val!),
+                          )),
+                          const SizedBox(width: 15),
+                          Expanded(child: DropdownButtonFormField<String>(
+                            value: _idRequirement,
+                            decoration: _inputDecoration("ID Requirement"),
+                            items: ['Government-issued ID required', 'Passport required for foreigners', 'No ID required'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (val) => setState(() => _idRequirement = val!),
+                          )),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: _additionalRulesController,
+                        maxLines: 3,
+                        style: GoogleFonts.poppins(),
+                        decoration: _inputDecoration("Additional Property Rules")
+                            .copyWith(hintText: "Add any important rules guests should know..."),
+                      ),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        value: _defaultCancellationPolicy,
+                        decoration: _inputDecoration("Default Cancellation Policy *"),
+                        items: ['Flexible', 'Moderate', 'Strict', 'Non-refundable', 'Custom'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _defaultCancellationPolicy = val!),
+                      ),
+                      const SizedBox(height: 10),
+                      
+                      if (_defaultCancellationPolicy == 'Custom') ...[
+                        _buildTextField(_freeCancellationDaysController, "Free cancellation until (Days)", isNumber: true),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(child: _buildTextField(_cancellationChargeController, "Cancel Charge (%)", isNumber: true)),
+                            const SizedBox(width: 15),
+                            Expanded(child: _buildTextField(_noShowChargeController, "No-Show Charge (%)", isNumber: true)),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        _buildTextField(_cancellationDetailsController, "Custom Cancellation Details"),
+                        const SizedBox(height: 10),
+                      ],
+
+                      DropdownButtonFormField<String>(
+                        value: _depositRequired,
+                        decoration: _inputDecoration("Deposit Required?"),
+                        items: ['No', 'Yes'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setState(() => _depositRequired = val!),
+                      ),
+                      const SizedBox(height: 10),
+
+                      if (_depositRequired == 'Yes') ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: _depositType,
+                                decoration: _inputDecoration("Deposit Type"),
+                                items: ['Percentage', 'Fixed amount'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                onChanged: (val) => setState(() => _depositType = val!),
+                              ),
+                            ),
+                            const SizedBox(width: 15),
+                            Expanded(child: _buildTextField(_depositAmountController, "Deposit Amount", isNumber: true)),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       const SizedBox(height: 20),
 
                       // --- MODERN PAYMENT METHOD TAGS ---
@@ -1011,6 +1414,83 @@ class _AddHotelPageState extends State<AddHotelPage> {
                     ],
                   ),
 
+                  _buildModernSection(
+                    title: "Guest-Facing Information",
+                    icon: Icons.info,
+                    children: [
+                      Text("Languages Spoken by Staff", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: ['English', 'Arabic', 'Somali', 'French', 'Swahili'].map((lang) {
+                          return FilterChip(
+                            label: Text(lang),
+                            selected: _languages.contains(lang),
+                            onSelected: (bool selected) {
+                              setState(() {
+                                if (selected) _languages.add(lang);
+                                else _languages.remove(lang);
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 20),
+                      Text("Property Highlights (Up to 3)", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: ['Great location', 'Family-friendly', 'Business-friendly', 'Airport access', 'Beach access', 'City center', 'Excellent dining', 'Quiet property'].map((highlight) {
+                          final isSelected = _highlights.contains(highlight);
+                          return FilterChip(
+                            label: Text(highlight),
+                            selected: isSelected,
+                            onSelected: (bool selected) {
+                              setState(() {
+                                if (selected && _highlights.length < 3) _highlights.add(highlight);
+                                else if (!selected) _highlights.remove(highlight);
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+
+                  _buildModernSection(
+                    title: "Settings & Accessibility",
+                    icon: Icons.settings,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        value: _visibility,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Property Visibility"),
+                        items: ['Published', 'Draft', 'Temporarily hidden']
+                            .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                            .toList(),
+                        onChanged: (val) => setState(() => _visibility = val!),
+                      ),
+                      const SizedBox(height: 15),
+                      DropdownButtonFormField<String>(
+                        value: _instantBooking,
+                        style: GoogleFonts.poppins(color: Colors.black),
+                        decoration: _inputDecoration("Instant Booking"),
+                        items: ['Enabled', 'Requires Approval']
+                            .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                            .toList(),
+                        onChanged: (val) => setState(() => _instantBooking = val!),
+                      ),
+                      const SizedBox(height: 15),
+                      TextFormField(
+                        controller: _accessibilityNotesController,
+                        maxLines: 3,
+                        style: GoogleFonts.poppins(),
+                        decoration: _inputDecoration("Accessibility Notes & Info")
+                            .copyWith(prefixIcon: const Icon(Icons.accessible, color: Colors.grey)),
+                      ),
+                    ],
+                  ),
+
                   const SizedBox(height: 30),
                   SizedBox(
                     height: 55,
@@ -1024,7 +1504,7 @@ class _AddHotelPageState extends State<AddHotelPage> {
                       onPressed: _isLoading ? null : _addHotel,
                       child: _isLoading
                           ? const CircularProgressIndicator(color: Colors.white)
-                          : Text("PUBLISH HOTEL",
+                          : Text(widget.hotelId != null ? "SAVE CHANGES" : "PUBLISH HOTEL",
                               style: GoogleFonts.poppins(
                                   color: Colors.white,
                                   fontSize: 16,

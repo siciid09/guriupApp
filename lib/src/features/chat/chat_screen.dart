@@ -74,7 +74,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (user == null) return;
 
     try {
-      // VERIFY USER BELONGS TO THIS CHAT (Stops ID Guessing)
+      // 1. VERIFY USER BELONGS TO THIS CHAT (Stops ID Guessing)
       final chatDoc = await _firestore
           .collection('chats')
           .doc(widget.chatId)
@@ -91,32 +91,37 @@ class _ChatScreenState extends State<ChatScreen> {
         authorized = true;
       }
 
-      // Fetch Sender (Current User) Data
-      final senderDoc = await _firestore
-          .collection('users')
-          .doc(user.uid)
-          .get();
-      // Fetch Recipient Data
-      final recipientDoc = await _firestore
-          .collection('users')
-          .doc(widget.recipientId)
-          .get();
-
+      // ✅ SET AUTHORIZED IMMEDIATELY SO THE CHAT LOADS
       if (mounted) {
         setState(() {
           _isAuthorized = authorized;
-          if (senderDoc.exists) {
-            _userPlan = senderDoc.data()?['planTier'] ?? 'free';
-            _userRole = senderDoc.data()?['role'] ?? 'user';
-          }
-          if (recipientDoc.exists) {
-            _recipientIsPro = recipientDoc.data()?['planTier'] == 'pro';
-          }
-          _isLoadingStatus = false;
         });
       }
+
+      // 2. FETCH PROFILES IN A SEPARATE TRY-CATCH
+      // This prevents "Permission Denied" errors on the users table from crashing the chat screen!
+      try {
+        final senderDoc = await _firestore.collection('users').doc(user.uid).get();
+        final recipientDoc = await _firestore.collection('users').doc(widget.recipientId).get();
+
+        if (mounted) {
+          setState(() {
+            if (senderDoc.exists) {
+              _userPlan = senderDoc.data()?['planTier'] ?? 'free';
+              _userRole = senderDoc.data()?['role'] ?? 'user';
+            }
+            if (recipientDoc.exists) {
+              _recipientIsPro = recipientDoc.data()?['planTier'] == 'pro';
+            }
+          });
+        }
+      } catch (profileError) {
+        debugPrint("Profile fetch error ignored: $profileError");
+      }
+
     } catch (e) {
       debugPrint("Error fetching statuses: $e");
+    } finally {
       if (mounted) setState(() => _isLoadingStatus = false);
     }
   }

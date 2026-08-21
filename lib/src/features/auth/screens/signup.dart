@@ -451,23 +451,12 @@ class _AuthScreenState extends State<AuthScreen> {
       });
     }
   }
-
+ 
   void _goToHome() {
     if (mounted) {
-      // ✅ FIX: Safely set the tab to Home (0) BEFORE destroying the stack.
-      try {
-        Provider.of<FilterProvider>(context, listen: false).changeTab(0);
-      } catch (e) {
-        debugPrint("Tab change ignored: $e");
-      }
-
-      // ✅ FIX: Push Wrapper instead of MainContainerScreen. 
-      // This preserves the Auth stream and prevents PageController detachment bugs.
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (_) => const Wrapper()),
-        (route) => false,
-      );
+      // ✅ FIX: Instead of destroying the root stack which detaches the global PageController 
+      // and freezes the bottom navigation tabs, we safely pop back to the main screen.
+      Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
 
