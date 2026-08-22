@@ -247,8 +247,8 @@ class PhysicalRoom {
     );
   }
 
-  Map<String, dynamic> toFirestore() {
-    return {
+Map<String, dynamic> toFirestore() {
+    final Map<String, dynamic> map = {
       'hotelId': hotelId,
       'roomTypeId': roomTypeId,
       'roomTypeName': roomTypeName,
@@ -258,9 +258,35 @@ class PhysicalRoom {
       'notes': notes,
       'operationalStatus': operationalStatus,
       'housekeepingStatus': housekeepingStatus,
-      'viewOverride': viewOverride,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
     };
+
+    if (viewOverride != null) {
+      map['viewoverride'] = viewOverride; // ✅ Lowercase 'o' to match DB
+    }
+    return map;
+  }
+
+  // ✅ API-safe JSON mapping (Strings instead of Timestamps)
+  Map<String, dynamic> toJson() {
+    final Map<String, dynamic> map = {
+      'hotelId': hotelId,
+      'roomTypeId': roomTypeId,
+      'roomTypeName': roomTypeName,
+      'roomNumber': roomNumber,
+      'floor': floor,
+      'building': building,
+      'notes': notes,
+      'operationalStatus': operationalStatus,
+      'housekeepingStatus': housekeepingStatus,
+      'createdAt': createdAt.toIso8601String(),
+      'updatedAt': updatedAt.toIso8601String(),
+    };
+
+    if (viewOverride != null) {
+      map['viewoverride'] = viewOverride; // ✅ Safely drops nulls & uses lowercase 'o'
+    }
+    return map;
   }
 }

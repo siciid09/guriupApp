@@ -279,17 +279,20 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
 
     // Grabbing the bottom safe area to prevent overlapping with iOS indicator / Android gestures
     final bottomSafeArea = MediaQuery.of(context).padding.bottom;
+    
+    // The modern blue from the provided image
+    const activeBlue = Color(0xFF3478F6);
 
     return Padding(
-      // Dynamic padding: If the device has a safe area (bottomSafeArea > 0), use it + slight margin.
-      // If it's an older device with physical buttons (0), give it a comfortable 20px padding.
+      // Dynamic padding: Safe area for modern phones + extra margin, or a comfortable 24px for older phones
       padding: EdgeInsets.fromLTRB(
-          16, 0, 16, bottomSafeArea > 0 ? bottomSafeArea + 10 : 20),
+          16, 0, 16, bottomSafeArea > 0 ? bottomSafeArea + 12 : 24),
       child: Container(
-        height: 75, // Perfect height for icons + always-visible text
+        height: 70, 
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF1E1E2C) : Colors.white,
-          borderRadius: BorderRadius.circular(35),
+          borderRadius: BorderRadius.circular(40),
           boxShadow: [
             BoxShadow(
               color: isDark
@@ -301,75 +304,69 @@ class _HotelAdminScreenState extends State<HotelAdminScreen> {
             )
           ],
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(35),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: List.generate(items.length, (index) {
-              final isSelected = _currentIndex == index;
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: List.generate(items.length, (index) {
+            final isSelected = _currentIndex == index;
 
-              return Expanded(
-                child: GestureDetector(
-                  onTap: () {
-                    // Instantly switches the visible tab in the IndexedStack
-                    setState(() => _currentIndex = index);
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOutQuint,
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-                    decoration: BoxDecoration(
+            return GestureDetector(
+              onTap: () {
+                setState(() => _currentIndex = index);
+              },
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOutQuint,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isSelected ? 16.0 : 10.0,
+                  vertical: 10.0,
+                ),
+                decoration: BoxDecoration(
+                  // Uses the blue from the image as a solid pill when selected
+                  color: isSelected ? activeBlue : Colors.transparent,
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      items[index]['icon'] as IconData,
                       color: isSelected
-                          ? const Color(0xFF6366F1).withOpacity(0.12)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(24),
+                          ? Colors.white
+                          : (isDark ? Colors.grey[500] : Colors.grey[400]),
+                      size: 24,
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          items[index]['icon'] as IconData,
-                          color: isSelected
-                              ? const Color(0xFF6366F1)
-                              : (isDark ? Colors.grey[500] : Colors.grey[400]),
-                          size: 24,
-                        ),
-                        const SizedBox(height: 4),
-                        // ✅ ALWAYS VISIBLE LABELS: FittedBox guarantees scaling across tight spaces
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
+                    // Smoothly expands to reveal text only on the active tab
+                    ClipRect(
+                      child: AnimatedSize(
+                        duration: const Duration(milliseconds: 300),
+                        curve: Curves.easeOutQuint,
+                        child: SizedBox(
+                          width: isSelected ? null : 0,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 6.0),
                             child: Text(
                               items[index]['label'] as String,
                               style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 11,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                  color: isSelected
-                                      ? const Color(0xFF6366F1)
-                                      : (isDark
-                                          ? Colors.grey[500]
-                                          : Colors.grey[400])),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                              maxLines: 1,
                             ),
                           ),
-                        )
-                      ],
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              );
-            }),
-          ),
+              ),
+            );
+          }),
         ),
       ),
     );
   }
-
   String _getGreeting() {
     final hour = DateTime.now().hour;
     if (hour < 12) return "Good Morning,";
@@ -478,40 +475,34 @@ class _ChatsTabState extends State<_ChatsTab> {
           ),
         ),
 
-        // --- CHAT LIST ---
+// --- CHAT LIST ---
         Expanded(
           child: StreamBuilder<QuerySnapshot>(
             stream: FirebaseFirestore.instance
                 .collection('chats')
-                .where(Filter.or(
-                  Filter('hotelId', isEqualTo: widget.hotelId),
-                  Filter('propertyId', isEqualTo: widget.hotelId),
-                ))
-                // .orderBy is REMOVED here to completely bypass the Missing Index crash
+                .where('participants', arrayContains: currentUserId)
+                .orderBy('lastMessageTime', descending: true)
                 .snapshots(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
+                // 1. Prints the error to your debug console
+                debugPrint("🔥 FIRESTORE CHAT ERROR: ${snapshot.error}"); 
+                
                 return Center(
-                    child: Text("Error loading chats",
-                        style: GoogleFonts.plusJakartaSans(color: Colors.red)));
+                    child: Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      // 2. Temporarily prints the error on your app screen so you can read it!
+                      child: Text("Error: ${snapshot.error}",
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.plusJakartaSans(color: Colors.red)),
+                    ));
               }
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
 
-              // 1. Get docs and sort them LOCALLY in Dart to bypass Firestore index requirements
+              // 1. Docs are already sorted by Firestore! Just grab the list.
               var allChats = snapshot.data?.docs.toList() ?? [];
-              allChats.sort((a, b) {
-                final aData = a.data() as Map<String, dynamic>;
-                final bData = b.data() as Map<String, dynamic>;
-                final aTime = aData['lastMessageTime'] as Timestamp?;
-                final bTime = bData['lastMessageTime'] as Timestamp?;
-                
-                if (aTime == null && bTime == null) return 0;
-                if (aTime == null) return 1;
-                if (bTime == null) return -1;
-                return bTime.compareTo(aTime); // Descending (newest first)
-              });
 
               // 2. Filter search query
               final filteredChats = allChats.where((doc) {
@@ -567,7 +558,6 @@ class _ChatsTabState extends State<_ChatsTab> {
                     recipientId =
                         data['guestId'] ?? data['userId'] ?? 'unknown';
                   }
-
                   return Container(
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(

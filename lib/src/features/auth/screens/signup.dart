@@ -16,9 +16,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:guriup/src/features/propert/screens/main_container.dart';
 
-// Color Constants for consistency
-const Color kPrimaryBlue = Color(0xFF6366F1);
+// Modern Vibrant Blue Constants
+const Color kPrimaryBlue = Color(0xFF0062EA); // Modern vivid blue to match the theme
 const Color kPrimaryBlueLight = Color(0xFFE0E7FF);
+const Color kSurfaceColor = Color(0xFFF4F7FE);
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -64,7 +65,7 @@ class _AuthScreenState extends State<AuthScreen> {
   // --- GOOGLE COMPLETION STATE ---
   bool _isGoogleCompletionMode = false;
   int _googleCompletionStep = 1;
-  String _selectedRole = 'user'; // 'user', 'reagent', 'hoadmin'
+  String _selectedRole = 'user';
   String _selectedSpecialty = 'Residential';
   User? _tempGoogleUser;
 
@@ -175,7 +176,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
     try {
       if (_isLoginMode) {
-        // --- LOGIN ---w
         UserCredential result = await _auth.signInWithEmailAndPassword(
           email: email,
           password: password,
@@ -184,10 +184,7 @@ class _AuthScreenState extends State<AuthScreen> {
         User? user = result.user;
         if (user != null) {
           if (!user.emailVerified) {
-            // 🔒 SECURITY FIX: Block unverified users like the web platform
             await _auth.signOut();
-
-            // Switch UI to Email Verification Screen so they can resend the link
             setState(() {
               _emailSentTo = email;
               _isEmailVerificationMode = true;
@@ -196,12 +193,10 @@ class _AuthScreenState extends State<AuthScreen> {
             });
             _startTimer();
 
-            // Show a quick error message
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content:
-                      Text("Account not verified. Please check your email."),
+                  content: Text("Account not verified. Please check your email."),
                   backgroundColor: Colors.redAccent,
                   behavior: SnackBarBehavior.floating,
                 ),
@@ -209,7 +204,6 @@ class _AuthScreenState extends State<AuthScreen> {
             }
             return;
           } else {
-            // 🛠️ AUTO-REPAIR: Silently update User via API if they are verified (Mirroring Web)
             await ApiService.updateUserProfile({
               'id': user.uid,
               'emailVerified': true
@@ -218,7 +212,6 @@ class _AuthScreenState extends State<AuthScreen> {
           }
         }
       } else {
-        // --- SIGN UP WITH EMAIL ---
         UserCredential result = await _auth.createUserWithEmailAndPassword(
           email: email,
           password: password,
@@ -227,17 +220,10 @@ class _AuthScreenState extends State<AuthScreen> {
         User? user = result.user;
         if (user != null) {
           await user.updateDisplayName(_nameController.text.trim());
-
-          // Create user document in Firestore BEFORE signing out
           await _createUserDoc(user);
-
-          // Send Verification Email
           await user.sendEmailVerification();
-
-          // Sign out to force verification before allowing dashboard access
           await _auth.signOut();
 
-          // Switch UI to Email Verification Screen
           setState(() {
             _emailSentTo = email;
             _isEmailVerificationMode = true;
@@ -262,7 +248,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _resendVerificationEmail() async {
     try {
-      // Need to temporarily sign in to trigger the resend
       UserCredential result = await _auth.signInWithEmailAndPassword(
         email: _emailController.text.trim(),
         password: _passwordController.text,
@@ -275,8 +260,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              context.tr('email_resent_success') ??
-                  "Verification email resent!",
+              context.tr('email_resent_success') ?? "Verification email resent!",
               style: GoogleFonts.poppins(color: Colors.white),
             ),
             backgroundColor: Colors.green,
@@ -288,10 +272,7 @@ class _AuthScreenState extends State<AuthScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              e.toString(),
-              style: GoogleFonts.poppins(color: Colors.white),
-            ),
+            content: Text(e.toString(), style: GoogleFonts.poppins(color: Colors.white)),
             backgroundColor: Colors.redAccent,
             behavior: SnackBarBehavior.floating,
           ),
@@ -311,22 +292,16 @@ class _AuthScreenState extends State<AuthScreen> {
         ? _formatContact(_phoneController.text)
         : (user.phoneNumber ?? "");
 
-    // ✅ Map payload exactly to your Next.js API expectations
     final payload = {
       'firebaseUid': user.uid,
-      'email': _emailController.text.trim().isNotEmpty
-          ? _emailController.text.trim()
-          : (user.email ?? ""),
+      'email': _emailController.text.trim().isNotEmpty ? _emailController.text.trim() : (user.email ?? ""),
       'phone': phone,
       'fullName': displayName,
       'role': 'user',
       'authMethod': 'email_password'
     };
 
-    // Send securely to Supabase API (API also creates the Firestore stub for legacy security rules)
     await ApiService.registerUser(payload);
-    
-    // Referral system remains on Firestore natively
     await _processReferral(user.uid, displayName);
   }
 
@@ -342,33 +317,25 @@ class _AuthScreenState extends State<AuthScreen> {
         setState(() => _isLoading = false);
         return;
       }
-      final GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
+      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
       final AuthCredential credential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
 
-      final UserCredential userCredential = await _auth.signInWithCredential(
-        credential,
-      );
+      final UserCredential userCredential = await _auth.signInWithCredential(credential);
 
       if (userCredential.user != null) {
-        // --- NEW: INTERCEPT GOOGLE LOGIN FOR COMPLETION ---
         final userData = await ApiService.getUserProfile(userCredential.user!.uid);
 
         if (userData == null) {
-          // ✅ FIX: Prevent app crash if user exits screen before Firebase finishes
           if (!mounted) return;
-
-          // New User: Show Completion Screen
           setState(() {
             _tempGoogleUser = userCredential.user;
             _isGoogleCompletionMode = true;
             _isLoading = false;
           });
         } else {
-          // Existing User: Let them in
           _goToHome();
         }
       }
@@ -380,7 +347,6 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  // --- SUBMIT GOOGLE PROFILE COMPLETION ---
   Future<void> _submitGoogleProfile() async {
     if (!_googleCompletionFormKey.currentState!.validate()) return;
 
@@ -394,9 +360,7 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       if (_tempGoogleUser == null) throw Exception("Session expired.");
 
-      // 1. Link Password to Google Account
-      if (_passwordController.text.isNotEmpty &&
-          _tempGoogleUser!.email != null) {
+      if (_passwordController.text.isNotEmpty && _tempGoogleUser!.email != null) {
         try {
           final emailCred = EmailAuthProvider.credential(
             email: _tempGoogleUser!.email!,
@@ -408,14 +372,12 @@ class _AuthScreenState extends State<AuthScreen> {
         }
       }
 
-      // 2. Format details
       final phone = _formatContact(_phoneController.text);
       final agencyName = _agencyNameController.text.trim();
       final slug = _selectedRole == 'reagent'
           ? agencyName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-')
           : '';
 
-      // 3. Prepare payload for Supabase API
       final payload = {
         'firebaseUid': _tempGoogleUser!.uid,
         'email': _tempGoogleUser!.email ?? "",
@@ -427,7 +389,6 @@ class _AuthScreenState extends State<AuthScreen> {
         'slug': slug,
       };
 
-      // Map Agent-specific fields if needed
       if (_selectedRole == 'reagent') {
         payload['businessName'] = agencyName;
         payload['city'] = _cityController.text.trim();
@@ -436,13 +397,8 @@ class _AuthScreenState extends State<AuthScreen> {
         payload['specialty'] = _selectedSpecialty;
       }
 
-      // ✅ Send securely to Supabase API
       await ApiService.registerUser(payload);
-
-      await _processReferral(
-        _tempGoogleUser!.uid,
-        _tempGoogleUser!.displayName ?? "User",
-      );
+      await _processReferral(_tempGoogleUser!.uid, _tempGoogleUser!.displayName ?? "User");
       _goToHome();
     } catch (e) {
       setState(() {
@@ -454,8 +410,6 @@ class _AuthScreenState extends State<AuthScreen> {
  
   void _goToHome() {
     if (mounted) {
-      // ✅ FIX: Instead of destroying the root stack which detaches the global PageController 
-      // and freezes the bottom navigation tabs, we safely pop back to the main screen.
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
@@ -471,20 +425,20 @@ class _AuthScreenState extends State<AuthScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         elevation: 0,
         backgroundColor: Colors.transparent,
         child: Container(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(28),
           decoration: BoxDecoration(
-            color: isDarkMode ? Colors.grey[900] : Colors.white,
+            color: isDarkMode ? const Color(0xFF1E1E1E) : Colors.white,
             shape: BoxShape.rectangle,
-            borderRadius: BorderRadius.circular(24),
-            boxShadow: const [
+            borderRadius: BorderRadius.circular(28),
+            boxShadow: [
               BoxShadow(
-                color: Colors.black26,
-                blurRadius: 10,
-                offset: Offset(0, 10),
+                color: Colors.black.withOpacity(0.15),
+                blurRadius: 20,
+                offset: const Offset(0, 10),
               ),
             ],
           ),
@@ -497,60 +451,31 @@ class _AuthScreenState extends State<AuthScreen> {
                   Text(
                     "Reset Password",
                     style: GoogleFonts.poppins(
-                      fontSize: 20,
+                      fontSize: 22,
                       fontWeight: FontWeight.bold,
                       color: isDarkMode ? Colors.white : Colors.black,
                     ),
                   ),
                   IconButton(
-                    icon: Icon(
-                      Icons.close,
-                      color: isDarkMode ? Colors.grey[400] : Colors.grey,
-                    ),
+                    icon: Icon(Icons.close, color: isDarkMode ? Colors.grey[400] : Colors.grey),
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               Text(
                 "Enter your email address and we'll send you a link to reset your password.",
-                style: GoogleFonts.poppins(
-                  color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-                  fontSize: 14,
-                ),
+                style: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[400] : Colors.grey[600], fontSize: 14),
               ),
               const SizedBox(height: 24),
-              TextFormField(
+              _buildTextField(
                 controller: tc,
+                hint: "Email Address",
+                icon: Icons.email_outlined,
                 keyboardType: TextInputType.emailAddress,
-                style: GoogleFonts.poppins(
-                  color: isDarkMode ? Colors.white : Colors.black,
-                ),
-                decoration: InputDecoration(
-                  hintText: "Email Address",
-                  hintStyle: GoogleFonts.poppins(
-                    color: isDarkMode ? Colors.grey[600] : Colors.grey[400],
-                  ),
-                  prefixIcon: const Icon(
-                    Icons.email_outlined,
-                    color: kPrimaryBlue,
-                  ),
-                  filled: true,
-                  fillColor: isDarkMode ? Colors.black : Colors.grey[50],
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: const BorderSide(
-                      color: kPrimaryBlue,
-                      width: 1.5,
-                    ),
-                  ),
-                ),
+                isDarkMode: isDarkMode,
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 28),
               SizedBox(
                 width: double.infinity,
                 height: 55,
@@ -558,10 +483,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   onPressed: () async {
                     if (tc.text.isEmpty || !tc.text.contains('@')) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text("Please enter a valid email"),
-                          backgroundColor: Colors.red,
-                        ),
+                        const SnackBar(content: Text("Please enter a valid email"), backgroundColor: Colors.red),
                       );
                       return;
                     }
@@ -569,33 +491,21 @@ class _AuthScreenState extends State<AuthScreen> {
                       await _auth.sendPasswordResetEmail(email: tc.text.trim());
                       Navigator.pop(ctx);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text("Reset link sent!"),
-                          backgroundColor: Colors.green,
-                        ),
+                        const SnackBar(content: Text("Reset link sent!"), backgroundColor: Colors.green),
                       );
                     } catch (e) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(e.toString()),
-                          backgroundColor: Colors.red,
-                        ),
+                        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
                       );
                     }
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: kPrimaryBlue,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   ),
                   child: Text(
                     "Send Link",
-                    style: GoogleFonts.poppins(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
+                    style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
                   ),
                 ),
               ),
@@ -607,55 +517,144 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   // ===========================================================================
-  // 7. BUILD UI (ROUTER)
+  // 7. BUILD UI (ROUTER & MODERN LAYOUT)
   // ===========================================================================
   @override
   Widget build(BuildContext context) {
     final isDarkMode = Theme.of(context).brightness == Brightness.dark;
+    final screenHeight = MediaQuery.of(context).size.height;
 
     return Scaffold(
-      backgroundColor: isDarkMode ? Colors.black : Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        // ✅ FIX: Forces the phone's top status bar (battery/wifi) to correctly contrast with background
-        systemOverlayStyle:
-            isDarkMode ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
-        leading: _isEmailVerificationMode || _isGoogleCompletionMode
-            ? IconButton(
-                icon: Icon(
-                  Icons.arrow_back_ios,
-                  color: isDarkMode ? Colors.white : Colors.black,
+      backgroundColor: isDarkMode ? const Color(0xFF121212) : kSurfaceColor,
+      body: Stack(
+        children: [
+          // 🎨 MODERN BACKGROUND: Uses the requested vivid blue aesthetic
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: screenHeight * 0.45,
+            child: Container(
+              decoration: const BoxDecoration(
+                color: kPrimaryBlue,
+                image: DecorationImage(
+                  image: AssetImage('image_1001a2.png'),
+                  fit: BoxFit.cover,
+                  opacity: 0.9, // Blend seamlessly with primary blue
                 ),
-                onPressed: () async {
-                  if (_isGoogleCompletionMode && _googleCompletionStep == 2) {
-                    setState(() => _googleCompletionStep = 1);
-                  } else if (_isGoogleCompletionMode) {
-                    await _auth.signOut();
-                    await _googleSignIn.signOut();
-                    setState(() {
-                      _isGoogleCompletionMode = false;
-                      _tempGoogleUser = null;
-                      _isLoading = false;
-                      _errorMessage = null;
-                    });
-                  } else {
-                    setState(() {
-                      _isEmailVerificationMode = false;
-                      _isLoading = false;
-                      _errorMessage = null;
-                    });
-                  }
-                },
-              )
-            : BackButton(color: isDarkMode ? Colors.white : Colors.black),
-      ),
-      body: SafeArea(
-        child: _isEmailVerificationMode
-            ? _buildEmailVerificationScreen(isDarkMode)
-            : _isGoogleCompletionMode
-                ? _buildGoogleCompletionScreen(isDarkMode)
-                : _buildMainAuthScreen(isDarkMode),
+              ),
+            ),
+          ),
+          
+          SafeArea(
+            bottom: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Top Custom App Bar Over Blue Background
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 8.0),
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+                    onPressed: () async {
+                      if (_isGoogleCompletionMode && _googleCompletionStep == 2) {
+                        setState(() => _googleCompletionStep = 1);
+                      } else if (_isGoogleCompletionMode) {
+                        await _auth.signOut();
+                        await _googleSignIn.signOut();
+                        setState(() {
+                          _isGoogleCompletionMode = false;
+                          _tempGoogleUser = null;
+                          _isLoading = false;
+                          _errorMessage = null;
+                        });
+                      } else if (_isEmailVerificationMode) {
+                        setState(() {
+                          _isEmailVerificationMode = false;
+                          _isLoading = false;
+                          _errorMessage = null;
+                        });
+                      } else {
+                        Navigator.pop(context);
+                      }
+                    },
+                  ),
+                ),
+                
+                // Header Text over Blue
+                Padding(
+                  padding: const EdgeInsets.only(left: 32.0, right: 32.0, top: 10.0, bottom: 30.0),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    child: Column(
+                      key: ValueKey<bool>(_isLoginMode || _isEmailVerificationMode || _isGoogleCompletionMode),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _isEmailVerificationMode 
+                              ? (context.tr('verify_email_title') ?? "Check Email") 
+                              : _isGoogleCompletionMode 
+                                  ? (_googleCompletionStep == 1 ? "Complete Profile 🚀" : "Agency Details 🏢")
+                                  : _isLoginMode
+                                      ? "${context.tr('welcome_back') ?? 'Welcome Back'}"
+                                      : "${context.tr('create_account') ?? 'Create Account'}",
+                          style: GoogleFonts.poppins(
+                            fontSize: 34,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _isEmailVerificationMode 
+                              ? "We've sent a link to secure your account."
+                              : _isGoogleCompletionMode 
+                                  ? "Just a few more details to get started."
+                                  : _isLoginMode
+                                      ? (context.tr('login_subtitle') ?? "Login to manage your listings & bookings")
+                                      : (context.tr('signup_subtitle') ?? "Join the premium platform for homes & hotels"),
+                          style: GoogleFonts.poppins(
+                            fontSize: 16,
+                            color: Colors.white.withOpacity(0.85),
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Modern Floating Card Container
+                Expanded(
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.only(top: 32.0),
+                    decoration: BoxDecoration(
+                      color: isDarkMode ? const Color(0xFF1A1A1A) : Colors.white,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(40),
+                        topRight: Radius.circular(40),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.08),
+                          blurRadius: 30,
+                          offset: const Offset(0, -10),
+                        ),
+                      ],
+                    ),
+                    child: _isEmailVerificationMode
+                        ? _buildEmailVerificationScreen(isDarkMode)
+                        : _isGoogleCompletionMode
+                            ? _buildGoogleCompletionScreen(isDarkMode)
+                            : _buildMainAuthScreen(isDarkMode),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -663,106 +662,58 @@ class _AuthScreenState extends State<AuthScreen> {
   // --- GOOGLE COMPLETION SCREEN ---
   Widget _buildGoogleCompletionScreen(bool isDarkMode) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 10.0),
+      padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 10.0),
       child: Form(
         key: _googleCompletionFormKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              _googleCompletionStep == 1
-                  ? "Complete Profile 🚀"
-                  : "Agency Details 🏢",
-              style: GoogleFonts.poppins(
-                fontSize: 32,
-                fontWeight: FontWeight.bold,
-                color: isDarkMode ? Colors.white : Colors.black,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _googleCompletionStep == 1
-                  ? (context.tr('google_step1_desc') ??
-                      "Almost there! We just need a few more details.")
-                  : (context.tr('google_step2_desc') ??
-                      "Complete your profile to start hosting & selling."),
-              style: GoogleFonts.poppins(
-                fontSize: 14,
-                color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-              ),
-            ),
-            const SizedBox(height: 30),
             if (_googleCompletionStep == 1) ...[
-              // Role Selector
               Row(
                 children: [
-                  _buildRoleCard(
-                    "User",
-                    Icons.person_outline,
-                    'user',
-                    isDarkMode,
-                  ),
-                  const SizedBox(width: 10),
-                  _buildRoleCard(
-                    "Agent",
-                    Icons.business_center_outlined,
-                    'reagent',
-                    isDarkMode,
-                  ),
-                  const SizedBox(width: 10),
+                  _buildRoleCard("User", Icons.person_outline, 'user', isDarkMode),
+                  const SizedBox(width: 12),
+                  _buildRoleCard("Agent", Icons.business_center_outlined, 'reagent', isDarkMode),
+                  const SizedBox(width: 12),
                   _buildRoleCard("Hotel", Icons.domain, 'hoadmin', isDarkMode),
                 ],
               ),
-              const SizedBox(height: 30),
+              const SizedBox(height: 32),
 
               _buildTextField(
                 controller: _phoneController,
-                hint: context.tr('phone_number_hint'), // ✅ Localized
+                hint: context.tr('phone_number_hint') ?? "Phone Number",
                 icon: Icons.phone_outlined,
                 keyboardType: TextInputType.phone,
                 isDarkMode: isDarkMode,
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
 
               _buildTextField(
                 controller: _passwordController,
-                hint: context.tr('password'), // ✅ Localized
+                hint: context.tr('password') ?? "Create Password",
                 icon: Icons.lock_outline,
                 isPassword: true,
                 isDarkMode: isDarkMode,
               ),
             ],
             if (_googleCompletionStep == 2) ...[
-              // Image Placeholders
               Row(
                 children: [
                   Expanded(
                     child: Container(
-                      height: 100,
+                      height: 110,
                       decoration: BoxDecoration(
-                        border: Border.all(
-                          color: Colors.grey.withOpacity(0.3),
-                          style: BorderStyle.solid,
-                        ),
-                        borderRadius: BorderRadius.circular(16),
-                        color: isDarkMode ? Colors.grey[900] : Colors.grey[50],
+                        border: Border.all(color: Colors.grey.withOpacity(0.2)),
+                        borderRadius: BorderRadius.circular(20),
+                        color: isDarkMode ? const Color(0xFF252525) : const Color(0xFFF9FAFB),
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            Icons.camera_alt_outlined,
-                            color: Colors.grey[400],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            "Profile Photo *",
-                            style: GoogleFonts.poppins(
-                              fontSize: 12,
-                              color: Colors.grey[500],
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          Icon(Icons.camera_alt_outlined, color: Colors.grey[400], size: 28),
+                          const SizedBox(height: 8),
+                          Text("Profile Photo *", style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey[500], fontWeight: FontWeight.w600)),
                         ],
                       ),
                     ),
@@ -770,122 +721,66 @@ class _AuthScreenState extends State<AuthScreen> {
                   const SizedBox(width: 16),
                   Expanded(
                     child: Container(
-                      height: 100,
+                      height: 110,
                       decoration: BoxDecoration(
-                        border: Border.all(
-                          color: Colors.grey.withOpacity(0.3),
-                          style: BorderStyle.solid,
-                        ),
-                        borderRadius: BorderRadius.circular(16),
-                        color: isDarkMode ? Colors.grey[900] : Colors.grey[50],
+                        border: Border.all(color: Colors.grey.withOpacity(0.2)),
+                        borderRadius: BorderRadius.circular(20),
+                        color: isDarkMode ? const Color(0xFF252525) : const Color(0xFFF9FAFB),
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.image_outlined, color: Colors.grey[400]),
-                          const SizedBox(height: 4),
-                          Text(
-                            "Cover Photo",
-                            style: GoogleFonts.poppins(
-                              fontSize: 12,
-                              color: Colors.grey[500],
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          Icon(Icons.image_outlined, color: Colors.grey[400], size: 28),
+                          const SizedBox(height: 8),
+                          Text("Cover Photo", style: GoogleFonts.poppins(fontSize: 12, color: Colors.grey[500], fontWeight: FontWeight.w600)),
                         ],
                       ),
                     ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              _buildTextField(controller: _agencyNameController, hint: "Agency Name *", icon: Icons.business, isDarkMode: isDarkMode),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(child: _buildTextField(controller: _cityController, hint: "City *", icon: Icons.location_city, isDarkMode: isDarkMode)),
+                  const SizedBox(width: 16),
+                  Expanded(child: _buildTextField(controller: _whatsappController, hint: "WhatsApp *", icon: Icons.message_outlined, keyboardType: TextInputType.phone, isDarkMode: isDarkMode)),
                 ],
               ),
               const SizedBox(height: 20),
-
-              _buildTextField(
-                controller: _agencyNameController,
-                hint: "Agency Name *",
-                icon: Icons.business,
-                isDarkMode: isDarkMode,
-              ),
-              const SizedBox(height: 16),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildTextField(
-                      controller: _cityController,
-                      hint: "City *",
-                      icon: Icons.location_city,
-                      isDarkMode: isDarkMode,
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: _buildTextField(
-                      controller: _whatsappController,
-                      hint: "WhatsApp *",
-                      icon: Icons.message_outlined,
-                      keyboardType: TextInputType.phone,
-                      isDarkMode: isDarkMode,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Specialty Dropdown
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
                 decoration: BoxDecoration(
-                  color: isDarkMode ? Colors.grey[900] : Colors.grey[50],
-                  borderRadius: BorderRadius.circular(16),
+                  color: isDarkMode ? const Color(0xFF252525) : const Color(0xFFF9FAFB),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: isDarkMode ? Colors.transparent : Colors.grey[200]!),
                 ),
                 child: DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     value: _selectedSpecialty,
                     isExpanded: true,
-                    dropdownColor: isDarkMode ? Colors.grey[900] : Colors.white,
-                    style: GoogleFonts.poppins(
-                      color: isDarkMode ? Colors.white : Colors.black,
-                      fontSize: 14,
-                    ),
-                    items: ['Residential', 'Commercial', 'Land', 'Luxury'].map((
-                      String value,
-                    ) {
-                      return DropdownMenuItem<String>(
-                        value: value,
-                        child: Text(value),
-                      );
+                    dropdownColor: isDarkMode ? const Color(0xFF252525) : Colors.white,
+                    style: GoogleFonts.poppins(color: isDarkMode ? Colors.white : Colors.black, fontSize: 15, fontWeight: FontWeight.w500),
+                    items: ['Residential', 'Commercial', 'Land', 'Luxury'].map((String value) {
+                      return DropdownMenuItem<String>(value: value, child: Text(value));
                     }).toList(),
-                    onChanged: (newValue) {
-                      setState(() {
-                        _selectedSpecialty = newValue!;
-                      });
-                    },
+                    onChanged: (newValue) => setState(() => _selectedSpecialty = newValue!),
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-
+              const SizedBox(height: 20),
               TextFormField(
                 controller: _bioController,
                 maxLines: 4,
-                style: GoogleFonts.poppins(
-                  color: isDarkMode ? Colors.white : Colors.black,
-                ),
+                style: GoogleFonts.poppins(color: isDarkMode ? Colors.white : Colors.black),
                 decoration: InputDecoration(
                   hintText: "Bio / Description",
-                  hintStyle: GoogleFonts.poppins(
-                    color: isDarkMode ? Colors.grey[600] : Colors.grey[400],
-                  ),
+                  hintStyle: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[600] : Colors.grey[400]),
                   filled: true,
-                  fillColor: isDarkMode ? Colors.grey[900] : Colors.grey[50],
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
+                  fillColor: isDarkMode ? const Color(0xFF252525) : const Color(0xFFF9FAFB),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
                 ),
                 validator: (value) => value!.isEmpty ? "Required" : null,
               ),
@@ -894,83 +789,44 @@ class _AuthScreenState extends State<AuthScreen> {
             if (_errorMessage != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 16.0),
-                child: Text(
-                  _errorMessage!,
-                  style: GoogleFonts.poppins(
-                    color: Colors.redAccent,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+                child: Text(_errorMessage!, style: GoogleFonts.poppins(color: Colors.redAccent, fontSize: 13, fontWeight: FontWeight.w500)),
               ),
-            SizedBox(
-              width: double.infinity,
-              height: 55,
-              child: ElevatedButton(
-                onPressed: _isLoading ? null : _submitGoogleProfile,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: kPrimaryBlue,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  elevation: 0,
-                ),
-                child: _isLoading
-                    ? const CircularProgressIndicator(color: Colors.white)
-                    : Text(
-                        _googleCompletionStep == 1 && _selectedRole == 'reagent'
-                            ? "Next: Agency Details"
-                            : "Launch Profile",
-                        style: GoogleFonts.poppins(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-              ),
+            _buildPrimaryButton(
+              onPressed: _isLoading ? null : _submitGoogleProfile,
+              text: _googleCompletionStep == 1 && _selectedRole == 'reagent' ? "Next: Agency Details" : "Launch Profile",
+              isLoading: _isLoading,
             ),
+            const SizedBox(height: 40),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildRoleCard(
-    String title,
-    IconData icon,
-    String roleId,
-    bool isDarkMode,
-  ) {
+  Widget _buildRoleCard(String title, IconData icon, String roleId, bool isDarkMode) {
     bool isSelected = _selectedRole == roleId;
     return Expanded(
       child: GestureDetector(
         onTap: () => setState(() => _selectedRole = roleId),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          padding: const EdgeInsets.symmetric(vertical: 20),
           decoration: BoxDecoration(
-            color: isSelected
-                ? kPrimaryBlue.withOpacity(0.1)
-                : (isDarkMode ? Colors.grey[900] : Colors.white),
-            border: Border.all(
-              color: isSelected
-                  ? kPrimaryBlue
-                  : (isDarkMode ? Colors.grey[800]! : Colors.grey[300]!),
-              width: 2,
-            ),
-            borderRadius: BorderRadius.circular(16),
+            color: isSelected ? kPrimaryBlue : (isDarkMode ? const Color(0xFF252525) : Colors.white),
+            boxShadow: isSelected ? [BoxShadow(color: kPrimaryBlue.withOpacity(0.4), blurRadius: 12, offset: const Offset(0, 4))] : [],
+            border: Border.all(color: isSelected ? kPrimaryBlue : (isDarkMode ? Colors.transparent : Colors.grey[200]!), width: 1.5),
+            borderRadius: BorderRadius.circular(24),
           ),
           child: Column(
             children: [
-              Icon(icon, color: isSelected ? kPrimaryBlue : Colors.grey[500]),
-              const SizedBox(height: 8),
+              Icon(icon, color: isSelected ? Colors.white : Colors.grey[500], size: 30),
+              const SizedBox(height: 10),
               Text(
                 title,
                 style: GoogleFonts.poppins(
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: FontWeight.bold,
-                  color: isSelected
-                      ? kPrimaryBlue
-                      : (isDarkMode ? Colors.grey[400] : Colors.grey[600]),
+                  color: isSelected ? Colors.white : (isDarkMode ? Colors.grey[400] : Colors.grey[600]),
                 ),
               ),
             ],
@@ -983,125 +839,47 @@ class _AuthScreenState extends State<AuthScreen> {
   // --- MODERN EMAIL VERIFICATION SCREEN ---
   Widget _buildEmailVerificationScreen(bool isDarkMode) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 30),
+      padding: const EdgeInsets.symmetric(horizontal: 32),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          const SizedBox(height: 40),
           Container(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
-              color: isDarkMode
-                  ? Colors.tealAccent.withOpacity(0.1)
-                  : Colors.teal.withOpacity(0.1),
+              color: isDarkMode ? kPrimaryBlue.withOpacity(0.15) : kPrimaryBlue.withOpacity(0.1),
               shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: isDarkMode
-                      ? Colors.tealAccent.withOpacity(0.05)
-                      : Colors.teal.withOpacity(0.2),
-                  blurRadius: 30,
-                  spreadRadius: 10,
-                ),
-              ],
             ),
-            child: Icon(
-              Icons.mark_email_unread_rounded,
-              size: 60,
-              color: isDarkMode ? Colors.tealAccent : Colors.teal,
-            ),
+            child: const Icon(Icons.mark_email_unread_rounded, size: 70, color: kPrimaryBlue),
           ),
           const SizedBox(height: 40),
-          Text(
-            context.tr('verify_email_title') ?? "Check your email",
-            style: GoogleFonts.poppins(
-              fontSize: 28,
-              fontWeight: FontWeight.w900,
-              color: isDarkMode ? Colors.white : Colors.black,
-              letterSpacing: -0.5,
-            ),
-          ),
-          const SizedBox(height: 16),
           RichText(
             textAlign: TextAlign.center,
             text: TextSpan(
-              style: GoogleFonts.poppins(
-                color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-                fontSize: 15,
-                height: 1.5,
-              ),
+              style: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[400] : Colors.grey[600], fontSize: 16, height: 1.6),
               children: [
-                TextSpan(
-                  text: context.tr('verify_email_desc1') ??
-                      "We've sent a secure verification link to\n",
-                ),
-                TextSpan(
-                  text: _emailSentTo,
-                  style: GoogleFonts.poppins(
-                    color: isDarkMode ? Colors.white : Colors.black,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                TextSpan(
-                  text: context.tr('verify_email_desc2') ??
-                      ".\nPlease click the link to activate your account.",
-                ),
+                TextSpan(text: context.tr('verify_email_desc1') ?? "We've sent a secure verification link to\n"),
+                TextSpan(text: _emailSentTo, style: GoogleFonts.poppins(color: isDarkMode ? Colors.white : Colors.black, fontWeight: FontWeight.bold, fontSize: 17)),
+                TextSpan(text: context.tr('verify_email_desc2') ?? ".\nPlease click the link to activate your account."),
               ],
             ),
           ),
-          const SizedBox(height: 40),
-          SizedBox(
-            width: double.infinity,
-            height: 55,
-            child: ElevatedButton(
-              onPressed: () {
-                setState(() {
-                  _isEmailVerificationMode = false;
-                  _isLoginMode = true;
-                });
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isDarkMode ? Colors.white : Colors.black,
-                foregroundColor: isDarkMode ? Colors.black : Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                elevation: 0,
-              ),
-              child: Text(
-                context.tr('proceed_to_login') ?? "Proceed to Login",
-                style: GoogleFonts.poppins(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
+          const SizedBox(height: 50),
+          _buildPrimaryButton(
+            onPressed: () => setState(() { _isEmailVerificationMode = false; _isLoginMode = true; }),
+            text: context.tr('proceed_to_login') ?? "Proceed to Login",
+            isLoading: false,
           ),
           const SizedBox(height: 30),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text(
-                context.tr('didnt_receive_email') ??
-                    "Didn't receive the email? ",
-                style: GoogleFonts.poppins(color: Colors.grey, fontSize: 13),
-              ),
+              Text(context.tr('didnt_receive_email') ?? "Didn't receive the email? ", style: GoogleFonts.poppins(color: Colors.grey, fontSize: 14)),
               TextButton(
                 onPressed: _start == 0 ? _resendVerificationEmail : null,
-                style: TextButton.styleFrom(
-                  padding: EdgeInsets.zero,
-                  minimumSize: const Size(50, 30),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
                 child: Text(
-                  _start == 0
-                      ? (context.tr('resend_email') ?? "Resend")
-                      : "${context.tr('wait') ?? 'Wait'} 00:${_start.toString().padLeft(2, '0')}",
-                  style: GoogleFonts.poppins(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: _start == 0 ? kPrimaryBlue : Colors.grey,
-                  ),
+                  _start == 0 ? (context.tr('resend_email') ?? "Resend") : "${context.tr('wait') ?? 'Wait'} 00:${_start.toString().padLeft(2, '0')}",
+                  style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 14, color: _start == 0 ? kPrimaryBlue : Colors.grey),
                 ),
               ),
             ],
@@ -1114,124 +892,49 @@ class _AuthScreenState extends State<AuthScreen> {
   // --- MAIN AUTH SCREEN ---
   Widget _buildMainAuthScreen(bool isDarkMode) {
     final screenWidth = MediaQuery.of(context).size.width;
-    // Responsive scaling: Prevents fields from stretching across massive tablets
     final double formWidth = screenWidth > 600 ? 500 : screenWidth;
-    final double horizontalPadding = screenWidth > 600 ? 0 : 24.0;
 
     return Center(
       child: SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
         child: Container(
           width: formWidth,
-          padding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 20.0),
+          padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 10.0),
           child: Form(
             key: _formKey,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Animated header text transition
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 300),
-                  child: Column(
-                    key: ValueKey<bool>(_isLoginMode),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _isLoginMode
-                            ? "${context.tr('welcome_back') ?? 'Welcome Back'} 👋"
-                            : "${context.tr('create_account') ?? 'Create Account'} 🚀",
-                        style: GoogleFonts.poppins(
-                          fontSize: screenWidth < 360 ? 28 : 34,
-                          fontWeight: FontWeight.w800,
-                          color: isDarkMode ? Colors.white : Colors.black,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _isLoginMode
-                            ? (context.tr('login_subtitle') ?? "Login to manage your listings & bookings")
-                            : (context.tr('signup_subtitle') ?? "Join the premium platform for homes & hotels"),
-                        style: GoogleFonts.poppins(
-                          fontSize: 15,
-                          color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-                          height: 1.4,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 40),
-                // Smoothly expands/collapses inputs depending on login mode
                 AnimatedSize(
                   duration: const Duration(milliseconds: 400),
                   curve: Curves.easeInOutBack,
                   child: Column(
                     children: [
                       if (!_isLoginMode) ...[
-                        _buildTextField(
-                          controller: _nameController,
-                          hint: context.tr('full_name') ?? "Full Name",
-                          icon: Icons.person_outline_rounded,
-                          isDarkMode: isDarkMode,
-                        ),
-                        const SizedBox(height: 16),
+                        _buildTextField(controller: _nameController, hint: context.tr('full_name') ?? "Full Name", icon: Icons.person_outline_rounded, isDarkMode: isDarkMode),
+                        const SizedBox(height: 20),
                       ],
-                      _buildTextField(
-                        controller: _emailController,
-                        hint: context.tr('email_address') ?? "Email Address",
-                        icon: Icons.email_outlined,
-                        keyboardType: TextInputType.emailAddress,
-                        isDarkMode: isDarkMode,
-                      ),
-                      const SizedBox(height: 16),
+                      _buildTextField(controller: _emailController, hint: context.tr('email_address') ?? "Email Address", icon: Icons.email_outlined, keyboardType: TextInputType.emailAddress, isDarkMode: isDarkMode),
+                      const SizedBox(height: 20),
                       if (!_isLoginMode) ...[
-                        _buildTextField(
-                          controller: _phoneController,
-                          hint: context.tr('phone_number_hint') ?? "Phone Number",
-                          icon: Icons.phone_outlined,
-                          keyboardType: TextInputType.phone,
-                          isDarkMode: isDarkMode,
-                        ),
-                        const SizedBox(height: 16),
+                        _buildTextField(controller: _phoneController, hint: context.tr('phone_number_hint') ?? "Phone Number", icon: Icons.phone_outlined, keyboardType: TextInputType.phone, isDarkMode: isDarkMode),
+                        const SizedBox(height: 20),
                       ],
-                      _buildTextField(
-                        controller: _passwordController,
-                        hint: context.tr('password') ?? "Password",
-                        icon: Icons.lock_outline_rounded,
-                        isPassword: true,
-                        isDarkMode: isDarkMode,
-                      ),
+                      _buildTextField(controller: _passwordController, hint: context.tr('password') ?? "Password", icon: Icons.lock_outline_rounded, isPassword: true, isDarkMode: isDarkMode),
                       if (!_isLoginMode) ...[
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 20),
                         TextFormField(
                           controller: _referralController,
-                          style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.w600,
-                            color: isDarkMode ? Colors.white : Colors.black,
-                          ),
+                          style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: isDarkMode ? Colors.white : Colors.black),
                           decoration: InputDecoration(
                             labelText: "Have an Invite Code? (Optional)",
-                            labelStyle: GoogleFonts.poppins(
-                              color: isDarkMode ? Colors.grey[400] : Colors.grey[700],
-                            ),
+                            labelStyle: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[400] : Colors.grey[700]),
                             prefixIcon: const Icon(Icons.card_giftcard_rounded, color: Colors.amber),
                             filled: true,
-                            fillColor: isDarkMode
-                                ? Colors.amber.withOpacity(0.05)
-                                : Colors.amber.withOpacity(0.05),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              borderSide: BorderSide(color: Colors.amber.withOpacity(0.3), width: 1.5),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              borderSide: BorderSide(color: Colors.amber.withOpacity(0.3), width: 1.5),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(20),
-                              borderSide: const BorderSide(color: Colors.amber, width: 2),
-                            ),
+                            fillColor: isDarkMode ? Colors.amber.withOpacity(0.05) : Colors.amber.withOpacity(0.05),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide(color: Colors.amber.withOpacity(0.3), width: 1.5)),
+                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide(color: Colors.amber.withOpacity(0.3), width: 1.5)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: const BorderSide(color: Colors.amber, width: 2)),
                           ),
                         ),
                       ],
@@ -1242,182 +945,91 @@ class _AuthScreenState extends State<AuthScreen> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 8.0),
+                      padding: const EdgeInsets.only(top: 8.0, bottom: 12.0),
                       child: TextButton(
                         onPressed: _showEmailResetDialog,
-                        style: TextButton.styleFrom(
-                          splashFactory: NoSplash.splashFactory,
-                        ),
-                        child: Text(
-                          "Forgot Password?",
-                          style: GoogleFonts.poppins(
-                            color: kPrimaryBlue,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
+                        style: TextButton.styleFrom(splashFactory: NoSplash.splashFactory),
+                        child: Text("Forgot Password?", style: GoogleFonts.poppins(color: kPrimaryBlue, fontWeight: FontWeight.bold, fontSize: 14)),
                       ),
                     ),
-                  ),
-                if (!_isLoginMode) const SizedBox(height: 30),
+                  )
+                else const SizedBox(height: 30),
+                
                 if (_errorMessage != null)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 16.0, top: 10.0),
+                    padding: const EdgeInsets.only(bottom: 20.0),
                     child: Container(
                       padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.redAccent.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.redAccent.withOpacity(0.5)),
-                      ),
+                      decoration: BoxDecoration(color: Colors.redAccent.withOpacity(0.1), borderRadius: BorderRadius.circular(16), border: Border.all(color: Colors.redAccent.withOpacity(0.5))),
                       child: Row(
                         children: [
                           const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 24),
                           const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              _errorMessage!,
-                              style: GoogleFonts.poppins(
-                                color: Colors.redAccent,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
+                          Expanded(child: Text(_errorMessage!, style: GoogleFonts.poppins(color: Colors.redAccent, fontSize: 13, fontWeight: FontWeight.w600))),
                         ],
                       ),
                     ),
                   ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  height: 60, // Taller button for modern feel
-                  child: ElevatedButton(
-                    onPressed: _isLoading ? null : _submitAuth,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kPrimaryBlue,
-                      shadowColor: kPrimaryBlue.withOpacity(0.5),
-                      elevation: 8,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                    ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 24, width: 24,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
-                        : Text(
-                            _isLoginMode
-                                ? (context.tr('btn_login') ?? "Login")
-                                : (context.tr('btn_signup') ?? "Sign Up"),
-                            style: GoogleFonts.poppins(
-                              fontSize: 17,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                  ),
+
+                _buildPrimaryButton(
+                  onPressed: _isLoading ? null : _submitAuth,
+                  text: _isLoginMode ? (context.tr('btn_login') ?? "Login") : (context.tr('btn_signup') ?? "Sign Up"),
+                  isLoading: _isLoading,
                 ),
+                
                 const SizedBox(height: 35),
                 Row(
                   children: [
                     Expanded(child: Divider(color: isDarkMode ? Colors.grey[800] : Colors.grey[300], thickness: 1)),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                      child: Text(
-                        "OR CONTINUE WITH",
-                        style: GoogleFonts.poppins(
-                          color: isDarkMode ? Colors.grey[500] : Colors.grey[400],
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 1,
-                        ),
-                      ),
+                      child: Text("OR CONTINUE WITH", style: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[500] : Colors.grey[400], fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 1)),
                     ),
                     Expanded(child: Divider(color: isDarkMode ? Colors.grey[800] : Colors.grey[300], thickness: 1)),
                   ],
                 ),
                 const SizedBox(height: 35),
+                
                 SizedBox(
                   width: double.infinity,
                   height: 60,
                   child: OutlinedButton(
                     onPressed: _isLoading ? null : _signInWithGoogle,
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: isDarkMode ? Colors.grey[900] : Colors.white,
-                      elevation: isDarkMode ? 0 : 2,
-                      shadowColor: Colors.black.withOpacity(0.05),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      side: BorderSide(
-                        color: isDarkMode ? Colors.grey[800]! : Colors.grey[200]!,
-                        width: 1.5,
-                      ),
+                      backgroundColor: isDarkMode ? const Color(0xFF252525) : Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                      side: BorderSide(color: isDarkMode ? Colors.transparent : Colors.grey[200]!, width: 1.5),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Image.network(
-                          "https://cdn-icons-png.flaticon.com/128/300/300221.png",
-                          height: 26,
-                        ),
+                        Image.network("https://cdn-icons-png.flaticon.com/128/300/300221.png", height: 26),
                         const SizedBox(width: 12),
-                        Text(
-                          context.tr('continue_google') ?? "Google",
-                          style: GoogleFonts.poppins(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: isDarkMode ? Colors.white : Colors.black87,
-                          ),
-                        ),
+                        Text(context.tr('continue_google') ?? "Continue with Google", style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold, color: isDarkMode ? Colors.white : Colors.black87)),
                       ],
                     ),
                   ),
                 ),
+                
                 const SizedBox(height: 40),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      _isLoginMode
-                          ? "${context.tr('dont_have_account') ?? "Don't have an account?"} "
-                          : "${context.tr('already_have_account') ?? "Already have an account?"} ",
-                      style: GoogleFonts.poppins(
-                        color: isDarkMode ? Colors.grey[400] : Colors.grey[600],
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
+                      _isLoginMode ? "${context.tr('dont_have_account') ?? "Don't have an account?"} " : "${context.tr('already_have_account') ?? "Already have an account?"} ",
+                      style: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[400] : Colors.grey[600], fontSize: 14, fontWeight: FontWeight.w500),
                     ),
                     GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _isLoginMode = !_isLoginMode;
-                          _errorMessage = null;
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: kPrimaryBlue.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          _isLoginMode
-                              ? (context.tr('btn_signup') ?? "Sign Up")
-                              : (context.tr('btn_login') ?? "Login"),
-                          style: GoogleFonts.poppins(
-                            color: kPrimaryBlue,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
+                      onTap: () => setState(() { _isLoginMode = !_isLoginMode; _errorMessage = null; }),
+                      child: Text(
+                        _isLoginMode ? (context.tr('btn_signup') ?? "Sign Up") : (context.tr('btn_login') ?? "Login"),
+                        style: GoogleFonts.poppins(color: kPrimaryBlue, fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 40),
               ],
             ),
           ),
@@ -1426,6 +1038,7 @@ class _AuthScreenState extends State<AuthScreen> {
     );
   }
 
+  // --- REUSABLE MODERN TEXT FIELD ---
   Widget _buildTextField({
     required TextEditingController controller,
     required String hint,
@@ -1438,56 +1051,53 @@ class _AuthScreenState extends State<AuthScreen> {
       controller: controller,
       obscureText: isPassword,
       keyboardType: keyboardType,
-      style: GoogleFonts.poppins(
-        color: isDarkMode ? Colors.white : Colors.black,
-        fontSize: 15,
-        fontWeight: FontWeight.w500,
-      ),
+      style: GoogleFonts.poppins(color: isDarkMode ? Colors.white : Colors.black, fontSize: 16, fontWeight: FontWeight.w500),
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: GoogleFonts.poppins(
-          color: isDarkMode ? Colors.grey[600] : Colors.grey[400],
-          fontSize: 15,
-        ),
-        prefixIcon: Icon(
-          icon,
-          color: isDarkMode ? Colors.grey[500] : Colors.grey[400],
-          size: 22,
+        hintStyle: GoogleFonts.poppins(color: isDarkMode ? Colors.grey[600] : Colors.grey[400], fontSize: 15),
+        prefixIcon: Padding(
+          padding: const EdgeInsets.only(left: 8.0, right: 8.0),
+          child: Icon(icon, color: isDarkMode ? Colors.grey[500] : Colors.grey[400], size: 24),
         ),
         filled: true,
-        fillColor: isDarkMode ? Colors.grey[900] : Colors.grey[50],
+        // Gives a very soft blue tint to the background in light mode
+        fillColor: isDarkMode ? const Color(0xFF252525) : kPrimaryBlue.withOpacity(0.04),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(
-            color: isDarkMode ? Colors.transparent : Colors.grey[200]!,
-            width: 1,
-          ),
+          borderRadius: BorderRadius.circular(24), 
+          // Adds a persistent, thin blue stroke
+          borderSide: BorderSide(color: kPrimaryBlue.withOpacity(0.3), width: 1.5),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(
-            color: isDarkMode ? Colors.transparent : Colors.grey[200]!,
-            width: 1,
-          ),
+          borderRadius: BorderRadius.circular(24), 
+          // Keeps the thin blue stroke visible even when not clicking on it
+          borderSide: BorderSide(color: kPrimaryBlue.withOpacity(0.3), width: 1.5),
         ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: const BorderSide(color: kPrimaryBlue, width: 2),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: const BorderSide(color: Colors.redAccent, width: 1.5),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: const BorderSide(color: Colors.redAccent, width: 2),
-        ),
-        contentPadding: const EdgeInsets.symmetric(vertical: 20, horizontal: 20),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: const BorderSide(color: kPrimaryBlue, width: 2)),
+        errorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: const BorderSide(color: Colors.redAccent, width: 1.5)),
+        focusedErrorBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: const BorderSide(color: Colors.redAccent, width: 2)),
+        contentPadding: const EdgeInsets.symmetric(vertical: 22, horizontal: 24),
       ),
-      validator: (value) {
-        if (value == null || value.isEmpty) return "Please enter $hint";
-        return null;
-      },
+      validator: (value) => (value == null || value.isEmpty) ? "Please enter $hint" : null,
+    );
+  }
+
+  // --- REUSABLE MODERN BUTTON ---
+  Widget _buildPrimaryButton({required VoidCallback? onPressed, required String text, required bool isLoading}) {
+    return SizedBox(
+      width: double.infinity,
+      height: 64,
+      child: ElevatedButton(
+        onPressed: onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: kPrimaryBlue,
+          shadowColor: kPrimaryBlue.withOpacity(0.5),
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        ),
+        child: isLoading
+            ? const SizedBox(height: 26, width: 26, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5))
+            : Text(text, style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white, letterSpacing: 0.5)),
+      ),
     );
   }
 }

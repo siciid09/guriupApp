@@ -339,7 +339,8 @@ class _MainContainerScreenState extends State<MainContainerScreen> {
     // --- FIX: GUEST LOGIC WITH MODERN POPUP ---
     if (user == null) {
       _showGuestActionSheet(
-          context.tr('login_to_list'), context.tr('need_login_add'));
+          context.tr('login_to_list') ?? 'Login Required', 
+          context.tr('need_login_add') ?? 'Please sign in to add listings.');
       return;
     }
 

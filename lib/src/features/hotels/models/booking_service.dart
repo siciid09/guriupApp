@@ -96,7 +96,8 @@ class BookingService {
     required PhysicalRoom room,
   }) async {
     try {
-      final response = await HotelApiService().createPhysicalRoom(hotelId, room.toFirestore());
+      // ✅ FIX: Using toJson() to prevent Timestamp encoding errors
+      final response = await HotelApiService().createPhysicalRoom(hotelId, room.toJson());
       if (response.isSuccess) {
         return ServiceResult.success("Room ${room.roomNumber} created.", returnedId: response.returnedId);
       }

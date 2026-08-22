@@ -648,7 +648,7 @@ class HotelApiService {
     }
   }
 
-  /// Add Menu Item to Restaurant
+  /// Add Menu Item to Restaurant (Connected to new menu_items SQL Table)
   Future<ApiResponse<Map<String, dynamic>>> createMenuItem({
     required String hotelId,
     required String restaurantId,
@@ -657,11 +657,18 @@ class HotelApiService {
     try {
       final uri = Uri.parse('$_baseUrl/restaurants');
       final headers = await _getHeaders(isJson: true);
+      
+      // ✅ FIX: Clean empty strings to null for strict SQL number columns
+      final Map<String, dynamic> cleanPayload = Map<String, dynamic>.from(menuItemPayload);
+      cleanPayload.forEach((key, value) {
+        if (value == "") cleanPayload[key] = null;
+      });
+
       final payload = {
         'entity': 'menu_item',
         'hotelId': hotelId,
         'restaurantId': restaurantId,
-        ...menuItemPayload,
+        ...cleanPayload,
       };
 
       final response = await http.post(uri, headers: headers, body: jsonEncode(payload));
@@ -676,7 +683,7 @@ class HotelApiService {
     }
   }
 
-  /// Update Menu Item
+  /// Update Menu Item (Connected to new menu_items SQL Table)
   Future<ApiResponse<void>> updateMenuItem({
     required String itemId,
     required String hotelId,
@@ -686,13 +693,20 @@ class HotelApiService {
     try {
       final uri = Uri.parse('$_baseUrl/restaurants');
       final headers = await _getHeaders(isJson: true);
+
+      // ✅ FIX: Clean empty strings to null for strict SQL number columns
+      final Map<String, dynamic> cleanPayload = Map<String, dynamic>.from(updatePayload);
+      cleanPayload.forEach((key, value) {
+        if (value == "") cleanPayload[key] = null;
+      });
+
       final payload = {
         'entity': 'menu_item',
         '_id': itemId,
         'id': itemId,
         'hotelId': hotelId,
         'restaurantId': restaurantId,
-        ...updatePayload,
+        ...cleanPayload,
       };
 
       final response = await http.patch(uri, headers: headers, body: jsonEncode(payload));

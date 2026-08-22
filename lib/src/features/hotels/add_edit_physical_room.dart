@@ -98,7 +98,7 @@ class _AddEditPhysicalRoomScreenState extends State<AddEditPhysicalRoomScreen>
         ? await BookingService.updatePhysicalRoom(
             hotelId: widget.hotelId,
             physicalRoomId: widget.existingRoom!.id,
-            updates: room.toFirestore(),
+            updates: room.toJson(), // ✅ Changed to toJson()
           )
         : await BookingService.createPhysicalRoom(
             hotelId: widget.hotelId, room: room);

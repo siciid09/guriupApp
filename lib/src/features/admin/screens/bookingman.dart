@@ -241,22 +241,21 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
           data: Theme.of(context).copyWith(
             colorScheme: theme.brightness == Brightness.dark
                 ? const ColorScheme.dark(
-                    primary: Color(0xFF6366F1),
+                    primary: Color(0xFF0065EB),
                     onPrimary: Colors.white,
                     surface: Color(0xFF1E1E2A),
                     onSurface: Colors.white,
                   )
                 : const ColorScheme.light(
-                    primary: Color(0xFF6366F1),
+                    primary: Color(0xFF0065EB),
                     onPrimary: Colors.white,
                     surface: Colors.white,
                     onSurface: Color(0xFF0F172A),
                   ),
           
-          
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF6366F1),
+                  foregroundColor: const Color(0xFF0065EB),
                   textStyle: GoogleFonts.plusJakartaSans(
                       fontWeight: FontWeight.w800)),
             ),
@@ -314,7 +313,7 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
                       height: 200,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: const Color(0xFF6366F1).withOpacity(0.15),
+                        color: const Color(0xFF0065EB).withOpacity(0.15),
                       ),
                     ),
                   ),
@@ -326,7 +325,7 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
                       height: 150,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: const Color(0xFF8B5CF6).withOpacity(0.15),
+                        color: const Color(0xFF0065EB).withOpacity(0.10),
                       ),
                     ),
                   ),
@@ -428,25 +427,15 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 24, vertical: 0),
                             decoration: BoxDecoration(
-                              gradient: isSelected
-                                  ? const LinearGradient(
-                                      colors: [
-                                        Color(0xFF6366F1),
-                                        Color(0xFF8B5CF6)
-                                      ],
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                    )
-                                  : null,
                               color: isSelected
-                                  ? null
+                                  ? const Color(0xFF0065EB)
                                   : (isDark
                                       ? const Color(0xFF18181B)
                                       : Colors.white),
                               borderRadius: BorderRadius.circular(24),
                               border: Border.all(
                                 color: (filter == "Custom" && !isSelected)
-                                    ? const Color(0xFF6366F1).withOpacity(0.3)
+                                    ? const Color(0xFF0065EB).withOpacity(0.3)
                                     : (isDark
                                         ? Colors.white10
                                         : Colors.grey.shade200),
@@ -455,7 +444,7 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
                               boxShadow: isSelected
                                   ? [
                                       BoxShadow(
-                                        color: const Color(0xFF6366F1)
+                                        color: const Color(0xFF0065EB)
                                             .withOpacity(0.4),
                                         blurRadius: 16,
                                         offset: const Offset(0, 6),

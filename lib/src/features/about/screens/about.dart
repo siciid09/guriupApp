@@ -1,5 +1,6 @@
 // lib/src/features/profile/screens/about.dart
 
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -60,19 +61,33 @@ class _AboutScreenState extends State<AboutScreen>
   // ✅ FIX: Keeps the tab alive to prevent constant refreshing on every click
   bool get wantKeepAlive => true;
 
+  StreamSubscription<User?>? _authSubscription;
+
   @override
   void initState() {
     super.initState();
-    // Check if user is logged in before fetching data
-    if (_auth.currentUser != null) {
-      _fetchUserData(); // 🔥 ALWAYS FETCH! (No more hiding behind _hasDataLoaded cache)
-    } else {
-      // If guest, stop loading immediately
-      setState(() {
-        _isLoading = false;
-        _hasDataLoaded = true;
-      });
-    }
+    // Actively listen to auth state to dynamically update UI on login/logout
+    _authSubscription = _auth.authStateChanges().listen((user) {
+      if (user != null) {
+        _fetchUserData();
+      } else {
+        if (mounted) {
+          setState(() {
+            _userData = null;
+            _isLoading = false;
+            _hasDataLoaded = true;
+          });
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    super.dispose();
   }
 
   /// Fetches user data from Firestore using the Firebase Auth UID.

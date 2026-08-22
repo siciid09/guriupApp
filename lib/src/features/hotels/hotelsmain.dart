@@ -838,7 +838,7 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
     Future<List<Map<String, dynamic>>> fetchFailsafeRooms() async {
       List<Map<String, dynamic>> allRooms = [];
 
-      for (String hId in _premiumHotelIdsForSliders.take(5)) { // Limit parallel requests
+      final futures = _premiumHotelIdsForSliders.take(5).map((hId) async {
         try {
           final res = await _apiService.getRooms(hId);
           if (res.isSuccess && res.data != null) {
@@ -850,7 +850,10 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
         } catch (e) {
           debugPrint("Failed fetching rooms for $hId: $e");
         }
-      }
+      });
+      
+      // Fire all API requests at the exact same time
+      await Future.wait(futures);
 
       allRooms.shuffle();
       return allRooms.take(8).toList();
@@ -1170,7 +1173,8 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
     // ✅ FIX: Parallel API fetches replacing CollectionGroup
     Future<List<Map<String, dynamic>>> fetchPremiumRestaurants() async {
       List<Map<String, dynamic>> allRestaurants = [];
-      for (String hId in _premiumHotelIdsForSliders.take(5)) {
+      
+      final futures = _premiumHotelIdsForSliders.take(5).map((hId) async {
         try {
           final res = await _apiService.getRestaurants(hId);
           if (res.isSuccess && res.data != null) {
@@ -1181,7 +1185,11 @@ Future<void> _navigateToHotelTab(String hotelId, int tabIndex) async {
         } catch (e) {
           debugPrint("Failed fetching restaurants for $hId: $e");
         }
-      }
+      });
+      
+      // Fire all API requests at the exact same time
+      await Future.wait(futures);
+      
       allRestaurants.shuffle();
       return allRestaurants.take(6).toList();
     }

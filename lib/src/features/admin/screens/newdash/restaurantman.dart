@@ -463,7 +463,7 @@ class _AllMenusTab extends StatelessWidget {
         }
 
         return ListView.builder(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.only(left: 24, right: 24, top: 24, bottom: 120),
           itemCount: restaurants.length,
           itemBuilder: (context, index) {
             final restData = restaurants[index];
@@ -528,10 +528,9 @@ class _AllMenusTab extends StatelessWidget {
                                     onPressed: () => Navigator.push(
                                         context,
                                         MaterialPageRoute(
-                                            builder: (_) => ManageMenuScreen(
+                                            builder: (_) => AddEditMenuItemPage(
                                                 hotelId: hotelId,
-                                                restaurantId: restId,
-                                                restaurantName: restData['name'] ?? ''))),
+                                                restaurantId: restId))),
                                     icon: const Icon(Icons.add_rounded, size: 20),
                                     label: Text("Add First Item", style: GoogleFonts.poppins(fontWeight: FontWeight.bold)))
                               ],
@@ -539,65 +538,90 @@ class _AllMenusTab extends StatelessWidget {
                           );
                         }
 
-                        return ListView.separated(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: items.length,
-                          separatorBuilder: (_, __) => Divider(height: 1, color: isDark ? Colors.grey[800] : Colors.grey[100]),
-                          itemBuilder: (context, i) {
-                            final itemData = items[i];
-                            final isAvailable = itemData['isAvailable'] ?? true;
+                        return Column(
+                          children: [
+                            ListView.separated(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: items.length,
+                              separatorBuilder: (_, __) => Divider(height: 1, color: isDark ? Colors.grey[800] : Colors.grey[100]),
+                              itemBuilder: (context, i) {
+                                final itemData = items[i];
+                                final isAvailable = itemData['isAvailable'] ?? true;
+                                final itemId = itemData['_id'] ?? itemData['id'];
 
-                            return ListTile(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                              leading: ClipRRect(
-                                borderRadius: BorderRadius.circular(12),
-                                child: itemData['imageUrl'] != null && itemData['imageUrl'].toString().isNotEmpty
-                                    ? CachedNetworkImage(
-                                        imageUrl: itemData['imageUrl'],
-                                        width: 56,
-                                        height: 56,
-                                        fit: BoxFit.cover,
-                                        color: isAvailable ? null : Colors.grey,
-                                        colorBlendMode: isAvailable ? null : BlendMode.saturation)
-                                    : Container(
-                                        width: 56,
-                                        height: 56,
-                                        color: isDark ? Colors.grey[800] : thickBlueLight,
-                                        child: Icon(Icons.fastfood_rounded, size: 24, color: thickBlue.withOpacity(0.5))),
-                              ),
-                              title: Text(itemData['name'] ?? '',
-                                  style: GoogleFonts.poppins(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                      decoration: isAvailable ? null : TextDecoration.lineThrough)),
-                              subtitle: Padding(
-                                padding: const EdgeInsets.only(top: 4.0),
-                                child: Text(
-                                    "\$${itemData['price'] ?? 0.00} • ${itemData['category'] ?? 'General'}",
-                                    style: GoogleFonts.poppins(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: isAvailable ? const Color(0xFF10B981) : Colors.grey)),
-                              ),
-                              trailing: Container(
-                                decoration: BoxDecoration(
-                                  color: thickBlue.withOpacity(0.1),
-                                  borderRadius: BorderRadius.circular(10)
+                                return ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                                  leading: ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: itemData['imageUrl'] != null && itemData['imageUrl'].toString().isNotEmpty
+                                        ? CachedNetworkImage(
+                                            imageUrl: itemData['imageUrl'],
+                                            width: 56,
+                                            height: 56,
+                                            fit: BoxFit.cover,
+                                            color: isAvailable ? null : Colors.grey,
+                                            colorBlendMode: isAvailable ? null : BlendMode.saturation)
+                                        : Container(
+                                            width: 56,
+                                            height: 56,
+                                            color: isDark ? Colors.grey[800] : thickBlueLight,
+                                            child: Icon(Icons.fastfood_rounded, size: 24, color: thickBlue.withOpacity(0.5))),
+                                  ),
+                                  title: Text(itemData['name'] ?? '',
+                                      style: GoogleFonts.poppins(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                          decoration: isAvailable ? null : TextDecoration.lineThrough)),
+                                  subtitle: Padding(
+                                    padding: const EdgeInsets.only(top: 4.0),
+                                    child: Text(
+                                        "\$${itemData['price'] ?? 0.00} • ${itemData['category'] ?? 'General'}",
+                                        style: GoogleFonts.poppins(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: isAvailable ? const Color(0xFF10B981) : Colors.grey)),
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        decoration: BoxDecoration(color: thickBlue.withOpacity(0.1), borderRadius: BorderRadius.circular(10)),
+                                        child: IconButton(
+                                          icon: const Icon(Icons.edit_rounded, color: thickBlue, size: 20),
+                                          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditMenuItemPage(hotelId: hotelId, restaurantId: restId, itemId: itemId, existingData: itemData))),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(10)),
+                                        child: IconButton(
+                                          icon: const Icon(Icons.delete_outline_rounded, color: Colors.red, size: 20),
+                                          onPressed: () async {
+                                            await HotelApiService().deleteMenuItem(itemId: itemId, hotelId: hotelId);
+                                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Item deleted. Please refresh the page."), backgroundColor: Colors.red));
+                                          },
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(24.0),
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: thickBlue,
+                                  minimumSize: const Size(double.infinity, 50),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))
                                 ),
-                                child: IconButton(
-                                  icon: const Icon(Icons.edit_rounded, color: thickBlue, size: 20),
-                                  onPressed: () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                          builder: (_) => ManageMenuScreen(
-                                              hotelId: hotelId,
-                                              restaurantId: restId,
-                                              restaurantName: restData['name'] ?? ''))),
-                                ),
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddEditMenuItemPage(hotelId: hotelId, restaurantId: restId))),
+                                icon: const Icon(Icons.add_rounded, size: 20),
+                                label: Text("Add Food Item", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 14))
                               ),
-                            );
-                          },
+                            ),
+                          ],
                         );
                       },
                     )
@@ -884,13 +908,16 @@ class _BookingsTabState extends State<BookingsTab> {
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: thickBlue,
-        elevation: 6,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        onPressed: _openAddBookingSheet,
-        icon: const Icon(Icons.add_rounded, color: Colors.white, size: 24),
-        label: Text("New Booking", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.only(bottom: 80.0), // Lifts it above bottom nav
+        child: FloatingActionButton.extended(
+          backgroundColor: thickBlue,
+          elevation: 6,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          onPressed: _openAddBookingSheet,
+          icon: const Icon(Icons.add_rounded, color: Colors.white, size: 24),
+          label: Text("New Booking", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+        ),
       ),
       body: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance
