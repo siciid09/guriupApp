@@ -68,21 +68,34 @@ class _OverviewTabState extends State<OverviewTab> {
       final today = DateTime(now.year, now.month, now.day);
       final api = HotelApiService();
 
-      // 1. FETCH ROOMS (FOR OCCUPANCY CALCULATION)
-      final roomsRes = await api.getRooms(widget.hotelId);
-      final roomsList = roomsRes.data ?? [];
-      final totalRooms = roomsList.fold<int>(0, (sum, r) => sum + (int.tryParse('${r['roomCount'] ?? 1}') ?? 1));
-
-      // 1b. FETCH PHYSICAL ROOMS (FOR DYNAMIC HOUSEKEEPING/CLEANING STATUS)
+      // 1. FETCH PHYSICAL ROOMS (TRUE SOURCE OF TOTAL INVENTORY & CLEANING)
+      int totalPhysicalUnits = 0;
       int cleaningCount = 0;
+      int maintenanceCount = 0;
+
       final physicalRoomsRes = await api.getPhysicalRooms(hotelId: widget.hotelId);
       if (physicalRoomsRes.isSuccess && physicalRoomsRes.data != null) {
-        for (var pr in physicalRoomsRes.data!) {
+        final physicalList = physicalRoomsRes.data!;
+        totalPhysicalUnits = physicalList.length;
+        
+        for (var pr in physicalList) {
           final hk = '${pr['housekeepingStatus'] ?? ''}'.toLowerCase();
-          if (hk == 'cleaning' || hk == 'dirty' || hk == 'maintenance') {
+          final op = '${pr['operationalStatus'] ?? ''}'.toLowerCase();
+          
+          if (hk == 'dirty' || hk == 'cleaning') {
             cleaningCount++;
           }
+          if (op != 'active') {
+            maintenanceCount++;
+          }
         }
+      }
+
+      // Fallback: If no physical rooms are created yet, count from room types
+      if (totalPhysicalUnits == 0) {
+        final roomsRes = await api.getRooms(widget.hotelId);
+        final roomsList = roomsRes.data ?? [];
+        totalPhysicalUnits = roomsList.fold<int>(0, (sum, r) => sum + (int.tryParse('${r['numberOfRooms'] ?? r['roomCount'] ?? 1}') ?? 1));
       }
 
       // 2. FETCH BOOKINGS VIA API
@@ -106,8 +119,8 @@ class _OverviewTabState extends State<OverviewTab> {
         final checkOut = _parseDate(data['checkOut'] ?? data['checkOutDate']);
         final createdAt = _parseDate(data['createdAt']);
 
-        // Revenue (Confirmed / Checked-in / Checked-out in current month)
-        if (['confirmed', 'checked-in', 'checked-out', 'paid'].contains(status)) {
+        // Revenue (Current Month)
+        if (['confirmed', 'checked-in', 'completed', 'paid'].contains(status)) {
           if (createdAt != null && createdAt.month == now.month && createdAt.year == now.year) {
             final amt = data['totalAmount'] ?? data['totalPrice'] ?? 0.0;
             mtdRev += double.tryParse('$amt') ?? 0.0;
@@ -125,14 +138,22 @@ class _OverviewTabState extends State<OverviewTab> {
         // Departures Today
         if (checkOut != null) {
           final checkOutOnly = DateTime(checkOut.year, checkOut.month, checkOut.day);
-          if (checkOutOnly.isAtSameMomentAs(today) && status == 'checked-in') {
+          if (checkOutOnly.isAtSameMomentAs(today) && ['checked-in', 'confirmed'].contains(status)) {
             departures++;
           }
         }
 
-        // Currently Occupied
-        if (status == 'checked-in') {
-          occupiedRooms++;
+        // In-House / Occupied Today (Checked-in or active confirmed date range)
+        if (['checked-in', 'confirmed'].contains(status)) {
+          if (checkIn != null && checkOut != null) {
+            final inNorm = DateTime(checkIn.year, checkIn.month, checkIn.day);
+            final outNorm = DateTime(checkOut.year, checkOut.month, checkOut.day);
+            if ((today.isAtSameMomentAs(inNorm) || today.isAfter(inNorm)) && today.isBefore(outNorm)) {
+              occupiedRooms++;
+            }
+          } else if (status == 'checked-in') {
+            occupiedRooms++;
+          }
         }
 
         // Collect Pending Bookings
@@ -145,8 +166,8 @@ class _OverviewTabState extends State<OverviewTab> {
         }
       }
 
-      // Fix: Clamp occupancy to a maximum of 100% to prevent overbooking visual bugs
-      final occRate = totalRooms > 0 ? ((occupiedRooms / totalRooms) * 100).clamp(0, 100).round() : 0;
+      occupiedRooms = occupiedRooms.clamp(0, totalPhysicalUnits);
+      final occRate = totalPhysicalUnits > 0 ? ((occupiedRooms / totalPhysicalUnits) * 100).clamp(0, 100).round() : 0;
 
       // 3. FETCH LEADS VIA API
       final analyticsData = await api.getHotelAnalytics(hotelId: widget.hotelId);
@@ -172,7 +193,7 @@ class _OverviewTabState extends State<OverviewTab> {
 
       if (mounted) {
         setState(() {
-          _totalRoomsCount = totalRooms;
+          _totalRoomsCount = totalPhysicalUnits;
           _todayArrivals = arrivals;
           _todayDepartures = departures;
           _occupancyRate = occRate;
@@ -228,26 +249,32 @@ class _OverviewTabState extends State<OverviewTab> {
     if (name == null || '$name'.trim().isEmpty) return 'Guest';
     return '$name';
   }
-
-  @override
+@override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final borderColor = isDark ? Colors.white10 : const Color(0xFFF1F5F9);
+
     final isPro = PlanConfig.getLimits(PlanConfig.parseTier(widget.planTier)).canAccessAnalytics;
 
     if (_isLoading) {
-      return const Scaffold(
-        backgroundColor: Color(0xFFF8FAFC),
-        body: Center(
+      return Scaffold(
+        backgroundColor: bgColor,
+        body: const Center(
           child: CircularProgressIndicator(color: Color(0xFF2563EB), strokeWidth: 3),
         ),
       );
     }
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: bgColor,
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        backgroundColor: const Color(0xFFF8FAFC),
+        backgroundColor: bgColor,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         titleSpacing: 20,
@@ -257,7 +284,7 @@ class _OverviewTabState extends State<OverviewTab> {
             Text(
               DateFormat('EEEE, MMM d').format(DateTime.now()).toUpperCase(),
               style: GoogleFonts.plusJakartaSans(
-                color: const Color(0xFF94A3B8),
+                color: subTextColor,
                 fontSize: 11,
                 fontWeight: FontWeight.w800,
                 letterSpacing: 1.2,
@@ -267,7 +294,7 @@ class _OverviewTabState extends State<OverviewTab> {
             Text(
               '${context.tr('dashboard_overview') ?? "Today's Overview"}',
               style: GoogleFonts.plusJakartaSans(
-                color: const Color(0xFF0F172A),
+                color: textColor,
                 fontWeight: FontWeight.w900,
                 fontSize: 22,
                 letterSpacing: -0.5,
@@ -286,7 +313,7 @@ class _OverviewTabState extends State<OverviewTab> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // ================= 0. QUICK ACTIONS =================
-              _buildSectionHeader("Quick Actions"),
+              _buildSectionHeader("Quick Actions", textColor),
               const SizedBox(height: 12),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -298,7 +325,7 @@ class _OverviewTabState extends State<OverviewTab> {
                       label: "Manage Rooms", 
                       onTap: () {
                         if (widget.onNavigateTab != null) {
-                          widget.onNavigateTab!(3); // Index 3 is Rooms
+                          widget.onNavigateTab!(3);
                         }
                       },
                     ),
@@ -308,7 +335,7 @@ class _OverviewTabState extends State<OverviewTab> {
                       label: "View Bookings", 
                       onTap: () {
                         if (widget.onNavigateTab != null) {
-                          widget.onNavigateTab!(2); // Index 2 is Bookings
+                          widget.onNavigateTab!(2);
                         }
                       },
                     ),
@@ -318,7 +345,7 @@ class _OverviewTabState extends State<OverviewTab> {
                       label: "View Calendar", 
                       onTap: () {
                         if (widget.onNavigateTab != null) {
-                          widget.onNavigateTab!(2); // Calendar goes to Bookings
+                          widget.onNavigateTab!(2);
                         }
                       },
                     ),
@@ -328,7 +355,7 @@ class _OverviewTabState extends State<OverviewTab> {
               const SizedBox(height: 28),
 
               // ================= 1. TODAY'S OVERVIEW =================
-              _buildSectionHeader("Today's Overview"),
+              _buildSectionHeader("Today's Overview", textColor),
               const SizedBox(height: 12),
               GridView.count(
                 crossAxisCount: 2,
@@ -343,14 +370,14 @@ class _OverviewTabState extends State<OverviewTab> {
                     value: "$_todayArrivals",
                     icon: Icons.flight_land_rounded,
                     iconColor: const Color(0xFF2563EB),
-                    iconBg: const Color(0xFFEFF6FF),
+                    iconBg: isDark ? const Color(0xFF2563EB).withOpacity(0.2) : const Color(0xFFEFF6FF),
                   ),
                   _StatCard(
                     title: "Departures Today",
                     value: "$_todayDepartures",
                     icon: Icons.flight_takeoff_rounded,
                     iconColor: const Color(0xFFEA580C),
-                    iconBg: const Color(0xFFFFF7ED),
+                    iconBg: isDark ? const Color(0xFFEA580C).withOpacity(0.2) : const Color(0xFFFFF7ED),
                   ),
                   _StatCard(
                     title: "Occupancy Rate",
@@ -358,14 +385,14 @@ class _OverviewTabState extends State<OverviewTab> {
                     subValue: "$_occupiedRoomsCount of $_totalRoomsCount rooms occupied",
                     icon: Icons.bed_rounded,
                     iconColor: const Color(0xFF10B981),
-                    iconBg: const Color(0xFFECFDF5),
+                    iconBg: isDark ? const Color(0xFF10B981).withOpacity(0.2) : const Color(0xFFECFDF5),
                   ),
                   _StatCard(
                     title: "MTD Revenue",
                     value: NumberFormat.currency(symbol: '\$', decimalDigits: 0).format(_monthlyRevenue),
                     icon: Icons.attach_money_rounded,
                     iconColor: const Color(0xFF8B5CF6),
-                    iconBg: const Color(0xFFFAF5FF),
+                    iconBg: isDark ? const Color(0xFF8B5CF6).withOpacity(0.2) : const Color(0xFFFAF5FF),
                     isLocked: !isPro,
                   ),
                 ],
@@ -374,15 +401,15 @@ class _OverviewTabState extends State<OverviewTab> {
 
               // ================= 2. NEEDS ACTION (ACTIONABLE LIST) =================
               if (_pendingBookings.isNotEmpty) ...[
-                _buildSectionHeader("Needs Action", count: _pendingBookings.length),
+                _buildSectionHeader("Needs Action", textColor, count: _pendingBookings.length),
                 const SizedBox(height: 12),
                 Container(
-                  decoration: _cardBoxDecoration(),
+                  decoration: _cardBoxDecoration(isDark, cardColor, borderColor),
                   child: ListView.separated(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
                     itemCount: _pendingBookings.take(4).length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                    separatorBuilder: (_, __) => Divider(height: 1, color: borderColor),
                     itemBuilder: (context, index) {
                       final b = _pendingBookings[index];
                       final rawId = b['id'] ?? b['_id'];
@@ -410,7 +437,7 @@ class _OverviewTabState extends State<OverviewTab> {
                                   style: GoogleFonts.plusJakartaSans(
                                     fontWeight: FontWeight.w800,
                                     fontSize: 14,
-                                    color: const Color(0xFF0F172A),
+                                    color: textColor,
                                   ),
                                 ),
                                 Text(
@@ -418,7 +445,7 @@ class _OverviewTabState extends State<OverviewTab> {
                                   style: GoogleFonts.plusJakartaSans(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
-                                    color: const Color(0xFF94A3B8),
+                                    color: subTextColor,
                                   ),
                                 ),
                               ],
@@ -428,7 +455,7 @@ class _OverviewTabState extends State<OverviewTab> {
                               "$inStr → $outStr  •  $roomName",
                               style: GoogleFonts.plusJakartaSans(
                                 fontSize: 13,
-                                color: const Color(0xFF64748B),
+                                color: subTextColor,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -443,7 +470,7 @@ class _OverviewTabState extends State<OverviewTab> {
                                       style: GoogleFonts.plusJakartaSans(
                                         fontWeight: FontWeight.w900,
                                         fontSize: 15,
-                                        color: const Color(0xFF0F172A),
+                                        color: textColor,
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -496,12 +523,12 @@ class _OverviewTabState extends State<OverviewTab> {
               ],
 
               // ================= 3. TODAY'S ACTIVITY =================
-              _buildSectionHeader("Today's Activity"),
+              _buildSectionHeader("Today's Activity", textColor),
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
-                decoration: _cardBoxDecoration(),
+                decoration: _cardBoxDecoration(isDark, cardColor, borderColor),
                 child: Wrap(
                   spacing: 12,
                   runSpacing: 12,
@@ -517,41 +544,41 @@ class _OverviewTabState extends State<OverviewTab> {
               const SizedBox(height: 48),
 
               // ================= 5. RECENT MESSAGES =================
-              _buildSectionHeader("Recent Messages"),
+              _buildSectionHeader("Recent Messages", textColor),
               const SizedBox(height: 12),
               if (_recentChats.isEmpty)
-                _buildEmptyState("No messages yet.", Icons.chat_bubble_outline_rounded)
+                _buildEmptyState("No messages yet.", Icons.chat_bubble_outline_rounded, isDark, cardColor, borderColor, subTextColor)
               else
                 Container(
-                  decoration: _cardBoxDecoration(),
+                  decoration: _cardBoxDecoration(isDark, cardColor, borderColor),
                   child: ListView.separated(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
                     itemCount: _recentChats.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                    separatorBuilder: (_, __) => Divider(height: 1, color: borderColor),
                     itemBuilder: (context, index) {
                       final chat = _recentChats[index];
                       return ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        leading: const CircleAvatar(
-                          backgroundColor: Color(0xFFEFF6FF),
-                          child: Icon(Icons.person_rounded, color: Color(0xFF2563EB), size: 20),
+                        leading: CircleAvatar(
+                          backgroundColor: isDark ? const Color(0xFF2563EB).withOpacity(0.2) : const Color(0xFFEFF6FF),
+                          child: const Icon(Icons.person_rounded, color: Color(0xFF2563EB), size: 20),
                         ),
                         title: Text(
-                          _getName(chat), // Now uses your safe string parser
+                          _getName(chat), 
                           style: GoogleFonts.plusJakartaSans(
                             fontWeight: FontWeight.w800,
                             fontSize: 14,
-                            color: const Color(0xFF0F172A),
+                            color: textColor,
                           ),
                         ),
                         subtitle: Text(
-                          '${chat['lastMessage'] ?? 'Sent a message'}', // Safely interpolated
+                          '${chat['lastMessage'] ?? 'Sent a message'}', 
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: GoogleFonts.plusJakartaSans(
                             fontSize: 12,
-                            color: const Color(0xFF64748B),
+                            color: subTextColor,
                           ),
                         ),
                         trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFFCBD5E1)),
@@ -569,7 +596,7 @@ class _OverviewTabState extends State<OverviewTab> {
 
   // --- HELPERS & DECORATIONS ---
 
-  Widget _buildSectionHeader(String title, {int? count, VoidCallback? onAction}) {
+  Widget _buildSectionHeader(String title, Color textColor, {int? count, VoidCallback? onAction}) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -580,7 +607,7 @@ class _OverviewTabState extends State<OverviewTab> {
               style: GoogleFonts.plusJakartaSans(
                 fontSize: 16,
                 fontWeight: FontWeight.w900,
-                color: const Color(0xFF0F172A),
+                color: textColor,
                 letterSpacing: -0.3,
               ),
             ),
@@ -620,29 +647,30 @@ class _OverviewTabState extends State<OverviewTab> {
     );
   }
 
-  BoxDecoration _cardBoxDecoration() {
+  BoxDecoration _cardBoxDecoration(bool isDark, Color cardColor, Color borderColor) {
     return BoxDecoration(
-      color: Colors.white,
+      color: cardColor,
       borderRadius: BorderRadius.circular(24),
-      border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
+      border: Border.all(color: borderColor, width: 1.2),
       boxShadow: [
-        BoxShadow(
-          color: Colors.black.withOpacity(0.02),
-          blurRadius: 16,
-          offset: const Offset(0, 6),
-        ),
+        if (!isDark)
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
       ],
     );
   }
 
-  Widget _buildEmptyState(String msg, IconData icon) {
+  Widget _buildEmptyState(String msg, IconData icon, bool isDark, Color cardColor, Color borderColor, Color subTextColor) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardColor,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFF1F5F9)),
+        border: Border.all(color: borderColor),
       ),
       child: Column(
         children: [
@@ -651,7 +679,7 @@ class _OverviewTabState extends State<OverviewTab> {
           Text(
             msg,
             style: GoogleFonts.plusJakartaSans(
-              color: const Color(0xFF94A3B8),
+              color: subTextColor,
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),
@@ -668,7 +696,9 @@ class _OverviewTabState extends State<OverviewTab> {
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
           child: Container(
-            color: Colors.white.withOpacity(0.7),
+            color: Theme.of(context).brightness == Brightness.dark 
+                ? const Color(0xFF0F172A).withOpacity(0.7) 
+                : Colors.white.withOpacity(0.7),
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -681,13 +711,13 @@ class _OverviewTabState extends State<OverviewTab> {
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
-                    color: const Color(0xFF0F172A),
+                    color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF0F172A),
                   ),
                 ),
                 const SizedBox(height: 12),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0F172A),
+                    backgroundColor: const Color(0xFF2563EB),
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -733,18 +763,25 @@ class _StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subTextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final borderColor = isDark ? Colors.white10 : const Color(0xFFF1F5F9);
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: cardColor,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFF1F5F9), width: 1.2),
+        border: Border.all(color: borderColor, width: 1.2),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          )
+          if (!isDark)
+            BoxShadow(
+              color: Colors.black.withOpacity(0.02),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            )
         ],
       ),
       child: Column(
@@ -774,7 +811,7 @@ class _StatCard extends StatelessWidget {
                 style: GoogleFonts.plusJakartaSans(
                   fontSize: 22,
                   fontWeight: FontWeight.w900,
-                  color: const Color(0xFF0F172A),
+                  color: textColor,
                   letterSpacing: -0.5,
                   height: 1.1,
                 ),
@@ -786,7 +823,7 @@ class _StatCard extends StatelessWidget {
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 9,
                     fontWeight: FontWeight.w700,
-                    color: const Color(0xFF64748B),
+                    color: subTextColor,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -818,26 +855,31 @@ class _QuickActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF334155);
+    final borderColor = isDark ? Colors.white10 : const Color(0xFFE2E8F0);
+
     return GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: cardColor,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
+          border: Border.all(color: borderColor),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 18, color: const Color(0xFF334155)),
+            Icon(icon, size: 18, color: textColor),
             const SizedBox(width: 8),
             Text(
               label,
               style: GoogleFonts.plusJakartaSans(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: const Color(0xFF334155),
+                color: textColor,
               ),
             )
           ],
@@ -857,12 +899,13 @@ class _ActivityPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withOpacity(isDark ? 0.2 : 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.2)),
+        border: Border.all(color: color.withOpacity(isDark ? 0.4 : 0.2)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -920,29 +963,31 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    
     Color bg;
     Color text;
 
     switch (status.toLowerCase()) {
       case 'confirmed':
-        bg = const Color(0xFFECFDF5);
-        text = const Color(0xFF059669);
+        bg = isDark ? const Color(0xFF059669).withOpacity(0.2) : const Color(0xFFECFDF5);
+        text = isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
         break;
       case 'checked-in':
-        bg = const Color(0xFFEFF6FF);
-        text = const Color(0xFF2563EB);
+        bg = isDark ? const Color(0xFF2563EB).withOpacity(0.2) : const Color(0xFFEFF6FF);
+        text = isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
         break;
       case 'checked-out':
-        bg = const Color(0xFFF1F5F9);
-        text = const Color(0xFF475569);
+        bg = isDark ? Colors.white10 : const Color(0xFFF1F5F9);
+        text = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
         break;
       case 'cancelled':
-        bg = const Color(0xFFFEF2F2);
-        text = const Color(0xFFDC2626);
+        bg = isDark ? const Color(0xFFDC2626).withOpacity(0.2) : const Color(0xFFFEF2F2);
+        text = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
         break;
       default: // pending
-        bg = const Color(0xFFFFFBEB);
-        text = const Color(0xFFD97706);
+        bg = isDark ? const Color(0xFFD97706).withOpacity(0.2) : const Color(0xFFFFFBEB);
+        text = isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
     }
 
     return Container(

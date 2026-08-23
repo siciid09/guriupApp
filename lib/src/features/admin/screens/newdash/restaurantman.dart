@@ -796,7 +796,9 @@ class _BookingsTabState extends State<BookingsTab> {
                       "Date & Time",
                       data['bookingTime'] != null
                           ? DateFormat('MMM dd, yyyy • hh:mm a').format(
-                              (data['bookingTime'] as Timestamp).toDate())
+                              data['bookingTime'] is Timestamp 
+                                  ? (data['bookingTime'] as Timestamp).toDate() 
+                                  : DateTime.tryParse(data['bookingTime'].toString()) ?? DateTime.now())
                           : 'Unknown'),
                   const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
@@ -919,36 +921,38 @@ class _BookingsTabState extends State<BookingsTab> {
           label: Text("New Booking", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
         ),
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance
-            .collection('restaurant_bookings')
-            .where('hotelId', isEqualTo: widget.hotelId)
-            .orderBy('bookingTime', descending: true)
-            .limit(100) 
-            .snapshots(),
+      body: FutureBuilder<ApiResponse<List<Map<String, dynamic>>>>(
+        future: HotelApiService().getBookings(hotelId: widget.hotelId),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator(color: thickBlue));
           }
 
-          final allDocs = snapshot.data?.docs ?? [];
+          final allDocs = snapshot.data?.data ?? [];
 
-          final dateFilteredDocs = allDocs.where((doc) {
-            final data = doc.data() as Map<String, dynamic>;
+          final dateFilteredDocs = allDocs.where((data) {
             if (data['bookingTime'] == null) return false;
-            final date = (data['bookingTime'] as Timestamp).toDate();
+            final dynamic rawTime = data['bookingTime'];
+            DateTime? date;
+            if (rawTime is Timestamp) {
+              date = rawTime.toDate();
+            } else {
+              date = DateTime.tryParse(rawTime.toString());
+            }
+            if (date == null) return false;
             return date.isAfter(startOfDay) && date.isBefore(endOfDay);
           }).toList();
 
           int total = dateFilteredDocs.length;
-          int confirmed = dateFilteredDocs.where((d) => (d.data() as Map)['status'] == 'confirmed').length;
-          int pending = dateFilteredDocs.where((d) => (d.data() as Map)['status'] == 'pending').length;
-          int cancelled = dateFilteredDocs.where((d) => (d.data() as Map)['status'] == 'cancelled').length;
+          int confirmed = dateFilteredDocs.where((d) => (d['status'] ?? '').toString().toLowerCase() == 'confirmed').length;
+          int pending = dateFilteredDocs.where((d) => (d['status'] ?? '').toString().toLowerCase() == 'pending').length;
+          int cancelled = dateFilteredDocs.where((d) => (d['status'] ?? '').toString().toLowerCase() == 'cancelled').length;
 
           final finalDocs = dateFilteredDocs.where((d) {
-            if (_hiddenBookings.contains(d.id)) return false; 
+            final id = d['_id'] ?? d['id'] ?? '';
+            if (_hiddenBookings.contains(id)) return false; 
             if (_selectedFilter == 'All') return true;
-            return (d.data() as Map)['status'] == _selectedFilter.toLowerCase();
+            return (d['status'] ?? '').toString().toLowerCase() == _selectedFilter.toLowerCase();
           }).toList();
 
           return Column(
@@ -1019,28 +1023,28 @@ class _BookingsTabState extends State<BookingsTab> {
                         padding: const EdgeInsets.only(left: 24, right: 24, bottom: 120), 
                         itemCount: finalDocs.length,
                         itemBuilder: (context, index) {
-                          final doc = finalDocs[index];
-                          final data = doc.data() as Map<String, dynamic>;
+                          final data = finalDocs[index];
+                          final String docId = data['_id'] ?? data['id'] ?? '';
                           final status = data['status'] ?? 'pending';
 
                           return Dismissible(
-                            key: Key(doc.id),
+                            key: Key(docId),
                             direction: status == 'pending' ? DismissDirection.horizontal : DismissDirection.none, 
                             background: _buildSwipeBackground(const Color(0xFF10B981), Icons.check_circle_rounded, "CONFIRM", Alignment.centerLeft),
                             secondaryBackground: _buildSwipeBackground(const Color(0xFFEF4444), Icons.cancel_rounded, "DECLINE", Alignment.centerRight),
                             onDismissed: (direction) {
                               if (direction == DismissDirection.startToEnd) {
-                                _updateBookingStatus(doc.id, 'confirmed');
+                                _updateBookingStatus(docId, 'confirmed');
                               } else {
-                                _updateBookingStatus(doc.id, 'cancelled');
+                                _updateBookingStatus(docId, 'cancelled');
                               }
                             },
                             confirmDismiss: (direction) async {
-                              setState(() => _hiddenBookings.add(doc.id)); 
+                              setState(() => _hiddenBookings.add(docId)); 
                               return true;
                             },
                             child: GestureDetector(
-                              onTap: () => _showBookingDetails(data, doc.id),
+                              onTap: () => _showBookingDetails(data, docId),
                               child: Container(
                                 margin: const EdgeInsets.only(bottom: 16),
                                 padding: const EdgeInsets.all(24),
@@ -1081,7 +1085,10 @@ class _BookingsTabState extends State<BookingsTab> {
                                           children: [
                                             Text(
                                                 data['bookingTime'] != null
-                                                    ? DateFormat('hh:mm a').format((data['bookingTime'] as Timestamp).toDate())
+                                                    ? DateFormat('hh:mm a').format(
+                                                        data['bookingTime'] is Timestamp 
+                                                            ? (data['bookingTime'] as Timestamp).toDate() 
+                                                            : DateTime.tryParse(data['bookingTime'].toString()) ?? DateTime.now())
                                                     : 'Time',
                                                 style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.bold)),
                                             Text(data['restaurantName'] ?? 'Restaurant',
@@ -1532,12 +1539,18 @@ class LiveOrdersTab extends StatefulWidget {
 
 class _LiveOrdersTabState extends State<LiveOrdersTab> {
   Future<void> _updateOrderStatus(String orderId, String newStatus) async {
-    await FirebaseFirestore.instance
-        .collection('hotels')
-        .doc(widget.hotelId)
-        .collection('room_service_orders')
-        .doc(orderId)
-        .update({'status': newStatus, 'updatedAt': FieldValue.serverTimestamp()});
+    try {
+      await HotelApiService().updateBooking(
+        bookingId: orderId,
+        hotelId: widget.hotelId,
+        updatePayload: {
+          'status': newStatus,
+          'type': 'food_orders' // Tell the backend this is a food order
+        }
+      );
+    } catch (e) {
+      debugPrint("Update error: $e");
+    }
   }
 
   @override
@@ -1545,20 +1558,19 @@ class _LiveOrdersTabState extends State<LiveOrdersTab> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('room_service_orders')
-          .where('status', isEqualTo: 'pending')
-          .orderBy('createdAt', descending: false) 
-          .snapshots(),
+    return FutureBuilder<ApiResponse<List<Map<String, dynamic>>>>(
+      future: HotelApiService().getBookings(hotelId: widget.hotelId),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator(color: thickBlue));
         }
 
-        final orders = snapshot.data?.docs ?? [];
+        final allBookings = snapshot.data?.data ?? [];
+        final orders = allBookings.where((b) {
+          final isPending = (b['status'] ?? '').toString().toLowerCase() == 'pending';
+          final isFoodOrder = b['bookingType'] == 'room_service' || b['type'] == 'food_orders' || b['items'] != null;
+          return isPending && isFoodOrder;
+        }).toList();
 
         if (orders.isEmpty) {
           return Center(
@@ -1586,8 +1598,8 @@ class _LiveOrdersTabState extends State<LiveOrdersTab> {
           padding: const EdgeInsets.all(24),
           itemCount: orders.length,
           itemBuilder: (context, index) {
-            final doc = orders[index];
-            final data = doc.data() as Map<String, dynamic>;
+            final data = orders[index];
+            final String orderId = data['_id'] ?? data['id'] ?? '';
             final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
 
             return Container(
@@ -1662,7 +1674,7 @@ class _LiveOrdersTabState extends State<LiveOrdersTab> {
                               side: const BorderSide(color: Color(0xFFEF4444), width: 2),
                               padding: const EdgeInsets.symmetric(vertical: 18),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
-                          onPressed: () => _updateOrderStatus(doc.id, 'cancelled'),
+                          onPressed: () => _updateOrderStatus(orderId, 'preparing'),
                           child: Text("REJECT", style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 14)),
                         ),
                       ),
@@ -1674,7 +1686,7 @@ class _LiveOrdersTabState extends State<LiveOrdersTab> {
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(vertical: 18),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
-                          onPressed: () => _updateOrderStatus(doc.id, 'preparing'), 
+                          onPressed: () => _updateOrderStatus(orderId, 'preparing'), 
                           child: Text("PREPARE", style: GoogleFonts.poppins(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
                         ),
                       ),

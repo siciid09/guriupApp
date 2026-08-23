@@ -25,7 +25,6 @@ class ServiceResult {
 }
 
 class BookingService {
-  static final FirebaseFirestore _db = FirebaseFirestore.instance;
   static final FirebaseAuth _auth = FirebaseAuth.instance;
 
   // ===========================================================================

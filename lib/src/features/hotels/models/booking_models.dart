@@ -29,12 +29,13 @@ class Review {
   factory Review.fromFirestore(DocumentSnapshot doc) {
     Map data = doc.data() as Map<String, dynamic>;
     return Review(
-      // ✅ FIX: Supabase API Compatibility for ID parsing
       id: data['_id'] ?? data['id'] ?? doc.id,
       userName: data['userName'] ?? 'Anonymous',
       comment: data['comment'] ?? '',
       rating: (data['rating'] as num?)?.toDouble() ?? 0.0,
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
+      createdAt: data['createdAt'] is Timestamp 
+          ? (data['createdAt'] as Timestamp).toDate() 
+          : (data['createdAt'] is String ? DateTime.tryParse(data['createdAt']) ?? DateTime.now() : DateTime.now()),
       userId: data['userId'],
     );
   }
@@ -122,8 +123,14 @@ class Booking {
 
   factory Booking.fromFirestore(DocumentSnapshot doc) {
     Map<String, dynamic> data = doc.data() as Map<String, dynamic>;
+    
+    DateTime safeParseDate(dynamic val) {
+      if (val is Timestamp) return val.toDate();
+      if (val is String) return DateTime.tryParse(val) ?? DateTime.now();
+      return DateTime.now();
+    }
+
     return Booking(
-      // ✅ FIX: Supabase API Compatibility for ID parsing
       id: data['_id'] ?? data['id'] ?? doc.id,
       hotelId: data['hotelId'] ?? '',
       hotelName: data['hotelName'] ?? '',
@@ -132,8 +139,8 @@ class Booking {
       physicalRoomId: data['physicalRoomId'],
       userName: data['userName'] ?? '',
       userPhone: data['userPhone'] ?? '',
-      checkInDate: (data['checkInDate'] as Timestamp).toDate(),
-      checkOutDate: (data['checkOutDate'] as Timestamp).toDate(),
+      checkInDate: safeParseDate(data['checkInDate'] ?? data['checkIn']),
+      checkOutDate: safeParseDate(data['checkOutDate'] ?? data['checkOut']),
       adults: (data['adults'] as num?)?.toInt() ?? 0,
       children: (data['children'] as num?)?.toInt() ?? 0,
       roomsBooked: (data['roomsBooked'] as num?)?.toInt() ?? 0,
@@ -141,7 +148,7 @@ class Booking {
       status: data['status'] ?? 'pending',
       paymentStatus: data['paymentStatus'] ?? 'pending',
       paymentMethod: data['paymentMethod'],
-      createdAt: (data['createdAt'] as Timestamp).toDate(),
+      createdAt: safeParseDate(data['createdAt']),
       userId: data['userId'] ?? '',
     );
   }

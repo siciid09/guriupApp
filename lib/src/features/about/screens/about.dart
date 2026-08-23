@@ -522,7 +522,7 @@ class _AboutScreenState extends State<AboutScreen>
                       onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                              builder: (_) => const SubscriptionScreen1s())),
+                              builder: (_) => const SubscriptionScreens())),
                     ),
 
                    
@@ -531,7 +531,7 @@ class _AboutScreenState extends State<AboutScreen>
                       title: context.tr('my_favorites'),
                       onTap: () =>
                           Provider.of<FilterProvider>(context, listen: false)
-                              .changeTab(3),
+                              .changeTab(4), // ✅ Changed to 4 to target Favo()
                     ),
                     _buildOptionCard(
                       icon: Icons.receipt_long_rounded,

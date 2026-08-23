@@ -336,6 +336,11 @@ class _AuthScreenState extends State<AuthScreen> {
             _isLoading = false;
           });
         } else {
+          if (!mounted) return;
+          // FIX: Stop the infinite loading spinner for returning users
+          setState(() {
+             _isLoading = false; 
+          });
           _goToHome();
         }
       }

@@ -310,9 +310,14 @@ class ApiService {
       final user = FirebaseAuth.instance.currentUser;
       final idToken = user != null ? await user.getIdToken() : '';
       
-      // ✅ FIX: Point directly to the dedicated tours endpoint
+      // Attach Idempotency Key for secure network retries
+      if (!requestData.containsKey('idempotencyKey')) {
+        requestData['idempotencyKey'] = DateTime.now().millisecondsSinceEpoch.toRadixString(36) + DateTime.now().microsecondsSinceEpoch.toString();
+      }
+      
+      // ✅ FIX: Point directly to the secure API route
       final response = await http.post(
-        Uri.parse('$baseUrl/tours'),
+        Uri.parse('$baseUrl/tour_requests'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $idToken',

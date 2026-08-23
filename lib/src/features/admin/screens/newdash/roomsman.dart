@@ -192,7 +192,7 @@ class _RoomManagementScreenState extends State<RoomManagementScreen> {
     if (confirm == true) {
       setState(() => _isLoading = true);
       try {
-        await FirebaseFirestore.instance.collection('hotels').doc(widget.hotelId).collection('rooms').doc(roomId).delete();
+        await HotelApiService().deleteRoom(roomId, widget.hotelId);
         _fetchInventoryData(); // Refresh the UI
       } catch (e) {
         debugPrint("Delete error: $e");
@@ -1764,7 +1764,7 @@ class RoomAvailabilityDialog extends StatefulWidget {
 class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
   DateTime? _selectedDate;
 
-  void _handleDateTap(DateTime date, QueryDocumentSnapshot? existingBooking) {
+  void _handleDateTap(DateTime date, Map<String, dynamic>? existingBooking) {
     if (existingBooking != null) {
       _openExistingBookingModal(existingBooking);
     } else {
@@ -1772,7 +1772,7 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
     }
   }
 
-  void _openExistingBookingModal(QueryDocumentSnapshot bookingDoc) {
+  void _openExistingBookingModal(Map<String, dynamic> bookingDoc) {
     Navigator.pop(context); 
     showModalBottomSheet(
       context: context,
@@ -1851,102 +1851,109 @@ class _RoomAvailabilityDialogState extends State<RoomAvailabilityDialog> {
           ),
 
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('hotels').doc(widget.hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: widget.roomTypeId)
-                  .snapshots(),
-              builder: (context, physicalRoomsSnap) {
-                if (physicalRoomsSnap.connectionState == ConnectionState.waiting) {
+            child: FutureBuilder(
+              future: Future.wait([
+                HotelApiService().getPhysicalRooms(hotelId: widget.hotelId, roomTypeId: widget.roomTypeId),
+                HotelApiService().getBookings(hotelId: widget.hotelId)
+              ]),
+              builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
                 }
 
-                final physicalRooms = physicalRoomsSnap.data?.docs ?? [];
+                final prRes = snapshot.data?[0] as ApiResponse<List<Map<String, dynamic>>>?;
+                final bkRes = snapshot.data?[1] as ApiResponse<List<Map<String, dynamic>>>?;
+
+                final physicalRooms = prRes?.data ?? [];
                 final int baseCapacity = physicalRooms.isNotEmpty ? physicalRooms.length : (widget.roomData['numberOfRooms'] ?? 1);
 
-                return StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance.collection('bookings').where('roomId', isEqualTo: widget.roomTypeId).where('status', whereIn: ['pending', 'confirmed', 'checked-in']).snapshots(),
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
-                      return const Center(child: CircularProgressIndicator(color: Color(0xFF2563EB)));
+                final allBookings = bkRes?.data ?? [];
+                final bookings = allBookings.where((b) => 
+                  b['roomId'] == widget.roomTypeId && 
+                  ['pending', 'confirmed', 'checked-in'].contains((b['status'] ?? '').toString().toLowerCase())
+                ).toList();
+
+                final today = DateTime.now();
+                final Map<DateTime, Map<String, dynamic>> precomputedBookings = {};
+
+                for (var data in bookings) {
+                  final cInStr = data['checkIn'] ?? data['checkInDate']?.toString();
+                  final cOutStr = data['checkOut'] ?? data['checkOutDate']?.toString();
+
+                  if (cInStr != null && cOutStr != null) {
+                    final checkIn = DateTime.parse(cInStr);
+                    final checkOut = DateTime.parse(cOutStr);
+                    final start = DateTime(checkIn.year, checkIn.month, checkIn.day);
+                    final end = DateTime(checkOut.year, checkOut.month, checkOut.day);
+
+                    for (var d = start; d.isBefore(end) || d.isAtSameMomentAs(end); d = d.add(const Duration(days: 1))) {
+                      precomputedBookings[DateTime(d.year, d.month, d.day)] = data;
+                    }
+                  }
+                }
+
+                return GridView.builder(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 7, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8
+                  ),
+                  itemCount: 42, // 6 Weeks
+                  itemBuilder: (context, index) {
+                    final date = today.add(Duration(days: index));
+                    final normalizedDate = DateTime(date.year, date.month, date.day);
+
+                    int roomsInMaintenanceToday = 0;
+                    for (var prData in physicalRooms) {
+                      if (prData['operationalStatus'] != 'active') roomsInMaintenanceToday++;
                     }
 
-                    final bookings = snapshot.data?.docs ?? [];
-                    final today = DateTime.now();
-
-                    final Map<DateTime, QueryDocumentSnapshot> precomputedBookings = {};
-                    for (var doc in bookings) {
-                      final data = doc.data() as Map<String, dynamic>;
-                      if (data['checkInDate'] != null && data['checkOutDate'] != null) {
-                        final checkIn = (data['checkInDate'] as Timestamp).toDate();
-                        final checkOut = (data['checkOutDate'] as Timestamp).toDate();
-                        final start = DateTime(checkIn.year, checkIn.month, checkIn.day);
-                        final end = DateTime(checkOut.year, checkOut.month, checkOut.day);
-
-                        for (var d = start; d.isBefore(end) || d.isAtSameMomentAs(end); d = d.add(const Duration(days: 1))) {
-                          precomputedBookings[DateTime(d.year, d.month, d.day)] = doc;
-                        }
-                      }
+                    final int trueCapacity = baseCapacity - roomsInMaintenanceToday;
+                    int bookedCount = 0;
+                    for(var data in bookings) {
+                       final cInStr = data['checkIn'] ?? data['checkInDate']?.toString();
+                       final cOutStr = data['checkOut'] ?? data['checkOutDate']?.toString();
+                       if(cInStr != null && cOutStr != null) {
+                         final cIn = DateTime.parse(cInStr);
+                         final cOut = DateTime.parse(cOutStr);
+                         final normIn = DateTime(cIn.year, cIn.month, cIn.day);
+                         final normOut = DateTime(cOut.year, cOut.month, cOut.day);
+                         
+                         if((normalizedDate.isAtSameMomentAs(normIn) || normalizedDate.isAfter(normIn)) && normalizedDate.isBefore(normOut)) {
+                           bookedCount++;
+                         }
+                       }
                     }
 
-                    return GridView.builder(
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 7, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8
-                      ),
-                      itemCount: 42, // 6 Weeks
-                      itemBuilder: (context, index) {
-                        final date = today.add(Duration(days: index));
-                        final normalizedDate = DateTime(date.year, date.month, date.day);
+                    Color color = const Color(0xFF10B981); 
+                    if (trueCapacity <= 0) { color = const Color(0xFF64748B); } 
+                    else if (bookedCount >= trueCapacity) { color = const Color(0xFFE11D48); } 
+                    else if (bookedCount > 0) { color = const Color(0xFFF59E0B); }
 
-                        int roomsInMaintenanceToday = 0;
-                        for (var pr in physicalRooms) {
-                          final prData = pr.data() as Map<String, dynamic>;
-                          if (prData['operationalStatus'] != 'active') roomsInMaintenanceToday++;
-                        }
+                    final existingBooking = precomputedBookings[normalizedDate];
+                    final isSelected = _selectedDate != null && _selectedDate!.day == date.day && _selectedDate!.month == date.month;
 
-                        final int trueCapacity = baseCapacity - roomsInMaintenanceToday;
-                        int bookedCount = 0;
-                        for(var b in bookings) {
-                           final data = b.data() as Map<String, dynamic>;
-                           final cIn = (data['checkInDate'] as Timestamp?)?.toDate();
-                           final cOut = (data['checkOutDate'] as Timestamp?)?.toDate();
-                           if(cIn != null && cOut != null && (normalizedDate.isAtSameMomentAs(cIn) || normalizedDate.isAfter(cIn)) && normalizedDate.isBefore(cOut)) {
-                             bookedCount++;
-                           }
-                        }
-
-                        Color color = const Color(0xFF10B981); 
-                        if (trueCapacity <= 0) { color = const Color(0xFF64748B); } 
-                        else if (bookedCount >= trueCapacity) { color = const Color(0xFFE11D48); } 
-                        else if (bookedCount > 0) { color = const Color(0xFFF59E0B); }
-
-                        final existingBooking = precomputedBookings[normalizedDate];
-                        final isSelected = _selectedDate != null && _selectedDate!.day == date.day && _selectedDate!.month == date.month;
-
-                        return GestureDetector(
-                          onTap: () {
-                             if (trueCapacity <= 0 && existingBooking == null) return;
-                             _handleDateTap(date, existingBooking);
-                          },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            decoration: BoxDecoration(
-                              color: isSelected ? color : (isDark ? color.withOpacity(0.15) : Colors.white),
-                              border: Border.all(color: isSelected ? color : color.withOpacity(0.3), width: isSelected ? 2 : 1),
-                              borderRadius: BorderRadius.circular(16),
-                              boxShadow: [if(isSelected) BoxShadow(color: color.withOpacity(0.4), blurRadius: 10, offset: const Offset(0, 4))]
-                            ),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(DateFormat('EEE').format(date).toUpperCase(), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
-                                Text(DateFormat('dd').format(date), style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
-                              ],
-                            ),
-                          ),
-                        );
+                    return GestureDetector(
+                      onTap: () {
+                         if (trueCapacity <= 0 && existingBooking == null) return;
+                         _handleDateTap(date, existingBooking);
                       },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        decoration: BoxDecoration(
+                          color: isSelected ? color : (isDark ? color.withOpacity(0.15) : Colors.white),
+                          border: Border.all(color: isSelected ? color : color.withOpacity(0.3), width: isSelected ? 2 : 1),
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [if(isSelected) BoxShadow(color: color.withOpacity(0.4), blurRadius: 10, offset: const Offset(0, 4))]
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(DateFormat('EEE').format(date).toUpperCase(), style: GoogleFonts.poppins(fontSize: 10, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
+                            Text(DateFormat('dd').format(date), style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: isSelected ? Colors.white : color)),
+                          ],
+                        ),
+                      ),
                     );
                   },
                 );
@@ -2047,36 +2054,34 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
       final pricePerNight = (widget.roomData['pricePerNight'] as num?)?.toDouble() ?? 0.0;
       final totalAmount = pricePerNight * nights;
 
-      final newBooking = Booking(
-        id: '',
-        hotelId: widget.hotelId,
-        hotelName: widget.roomData['hotelName'] ?? 'Hotel',
-        roomId: widget.roomTypeId,
-        roomName: widget.roomData['roomTypeName'] ?? 'Room',
-        userName: _nameCtrl.text.trim(),
-        userPhone: _phoneCtrl.text.trim(),
-        checkInDate: proposedCheckIn,
-        checkOutDate: proposedCheckOut,
-        adults: int.tryParse(_adultsCtrl.text) ?? 1,
-        children: int.tryParse(_childrenCtrl.text) ?? 0,
-        roomsBooked: 1,
-        totalAmount: totalAmount,
-        status: 'confirmed',
-        paymentStatus: _isPaid ? 'paid' : 'unpaid',
-        createdAt: DateTime.now(),
-        userId: 'admin_manual', 
-      );
+      final bookingPayload = {
+        'hotelId': widget.hotelId,
+        'hotelName': widget.roomData['hotelName'] ?? 'Hotel',
+        'roomId': widget.roomTypeId,
+        'roomName': widget.roomData['roomTypeName'] ?? 'Room',
+        'userName': _nameCtrl.text.trim(),
+        'userPhone': _phoneCtrl.text.trim(),
+        'guestName': _nameCtrl.text.trim(),
+        'guestPhone': _phoneCtrl.text.trim(),
+        'checkInDate': proposedCheckIn.toIso8601String(),
+        'checkOutDate': proposedCheckOut.toIso8601String(),
+        'adults': int.tryParse(_adultsCtrl.text) ?? 1,
+        'children': int.tryParse(_childrenCtrl.text) ?? 0,
+        'roomsBooked': 1,
+        'totalAmount': totalAmount,
+        'status': 'confirmed',
+        'paymentStatus': _isPaid ? 'paid' : 'unpaid',
+        'source': 'admin_manual',
+        'userId': 'admin_manual',
+      };
 
-      final result = await BookingService.processBooking(
-        hotelId: widget.hotelId,
-        roomId: widget.roomTypeId,
-        newBooking: newBooking,
-        roomsRequested: 1,
-      );
+      final result = await HotelApiService().createBooking(bookingPayload);
 
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.isSuccess ? "Confirmed & Secured!" : result.message), backgroundColor: result.isSuccess ? const Color(0xFF10B981) : const Color(0xFFE11D48)));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(result.isSuccess ? "Confirmed & Secured!" : result.message),
+            backgroundColor: result.isSuccess ? const Color(0xFF10B981) : const Color(0xFFE11D48)));
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Error: $e"), backgroundColor: const Color(0xFFE11D48)));
@@ -2203,7 +2208,7 @@ class _ManualBookingFormState extends State<ManualBookingForm> {
 // 5. EXISTING BOOKING MANAGER MODAL
 // ============================================================================
 class ExistingBookingManager extends StatelessWidget {
-  final QueryDocumentSnapshot bookingDoc;
+  final Map<String, dynamic> bookingDoc;
   final String roomTypeId;
   final String hotelId;
 
@@ -2211,8 +2216,10 @@ class ExistingBookingManager extends StatelessWidget {
 
   Future<void> _updateStatus(BuildContext context, String newStatus, {bool markDirty = false}) async {
     try {
+      final String bookingId = bookingDoc['_id'] ?? bookingDoc['id'] ?? '';
+      
       if (newStatus == 'cancelled') {
-        final response = await HotelApiService().cancelBooking(bookingDoc.id, hotelId);
+        final response = await HotelApiService().cancelBooking(bookingId, hotelId);
         if (response.isSuccess && context.mounted) {
            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(response.message), backgroundColor: const Color(0xFF10B981)));
            Navigator.pop(context);
@@ -2220,10 +2227,9 @@ class ExistingBookingManager extends StatelessWidget {
         return;
       }
 
-      await HotelApiService().updateBooking(bookingId: bookingDoc.id, hotelId: hotelId, updatePayload: {'status': newStatus});
+      await HotelApiService().updateBooking(bookingId: bookingId, hotelId: hotelId, updatePayload: {'status': newStatus});
 
-      final data = bookingDoc.data() as Map<String, dynamic>;
-      final physicalRoomId = data['physicalRoomId'];
+      final physicalRoomId = bookingDoc['physicalRoomId'];
 
       if (markDirty && physicalRoomId != null) {
         await HotelApiService().updatePhysicalRoom(physicalRoomId: physicalRoomId, hotelId: hotelId, updatePayload: {'housekeepingStatus': 'dirty'});
@@ -2237,16 +2243,19 @@ class ExistingBookingManager extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final data = bookingDoc.data() as Map<String, dynamic>;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final bgColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
     final cardColor = isDark ? const Color(0xFF1E293B) : Colors.white;
     final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
-    final checkIn = data['checkInDate'] != null ? DateFormat('MMM dd, yyyy').format((data['checkInDate'] as Timestamp).toDate()) : 'N/A';
-    final checkOut = data['checkOutDate'] != null ? DateFormat('MMM dd, yyyy').format((data['checkOutDate'] as Timestamp).toDate()) : 'N/A';
-    final status = data['status'] ?? 'pending';
+    final cInStr = bookingDoc['checkIn'] ?? bookingDoc['checkInDate']?.toString();
+    final cOutStr = bookingDoc['checkOut'] ?? bookingDoc['checkOutDate']?.toString();
+
+    final checkIn = cInStr != null ? DateFormat('MMM dd, yyyy').format(DateTime.parse(cInStr)) : 'N/A';
+    final checkOut = cOutStr != null ? DateFormat('MMM dd, yyyy').format(DateTime.parse(cOutStr)) : 'N/A';
+    final status = bookingDoc['status'] ?? 'pending';
+    final String bookingId = bookingDoc['_id'] ?? bookingDoc['id'] ?? '';
 
     return Container(
       padding: const EdgeInsets.all(32),
@@ -2273,13 +2282,13 @@ class ExistingBookingManager extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(data['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
+                        Text(bookingDoc['guestName'] ?? 'Guest', style: GoogleFonts.poppins(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
                         const SizedBox(height: 4),
-                        Text(data['guestPhone'] ?? 'No Phone', style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w700, fontSize: 13)),
+                        Text(bookingDoc['guestPhone'] ?? 'No Phone', style: GoogleFonts.poppins(color: const Color(0xFF64748B), fontWeight: FontWeight.w700, fontSize: 13)),
                       ],
                     ),
                   ),
-                  Text("\$${data['totalAmount'] ?? '0'}", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, color: const Color(0xFF10B981), fontSize: 24)),
+                  Text("\$${bookingDoc['totalAmount'] ?? '0'}", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, color: const Color(0xFF10B981), fontSize: 24)),
                 ],
               ),
             ),
@@ -2326,13 +2335,14 @@ class ExistingBookingManager extends StatelessWidget {
                   children: [
                     Text("Room Assignment", style: GoogleFonts.poppins(fontWeight: FontWeight.w900, fontSize: 14, color: const Color(0xFF1E40AF))),
                     const SizedBox(height: 12),
-                    StreamBuilder<QuerySnapshot>(
-                      stream: FirebaseFirestore.instance.collection('hotels').doc(hotelId).collection('physicalRooms').where('roomTypeId', isEqualTo: roomTypeId).where('operationalStatus', isEqualTo: 'active').snapshots(),
+                    FutureBuilder<ApiResponse<List<Map<String, dynamic>>>>(
+                      future: HotelApiService().getPhysicalRooms(hotelId: hotelId, roomTypeId: roomTypeId),
                       builder: (context, prSnap) {
                         if (prSnap.connectionState == ConnectionState.waiting) return const SizedBox(height: 50, child: Center(child: CircularProgressIndicator()));
-                        final rooms = prSnap.data?.docs ?? [];
-                        final currentRoomId = data['physicalRoomId'];
-                        final safeRoomId = (currentRoomId != null && currentRoomId.toString().isNotEmpty) ? currentRoomId : null;
+                        final allRooms = prSnap.data?.data ?? [];
+                        final rooms = allRooms.where((r) => r['operationalStatus'] == 'active').toList();
+                        final currentRoomId = bookingDoc['physicalRoomId'];
+                        final safeRoomId = (currentRoomId != null && currentRoomId.toString().isNotEmpty && rooms.any((r) => (r['_id'] ?? r['id']) == currentRoomId)) ? currentRoomId : null;
 
                         return Container(
                           decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFBFDBFE))),
@@ -2342,15 +2352,15 @@ class ExistingBookingManager extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 16),
                               hint: Text("Assign a physical room", style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600, color: const Color(0xFF64748B))),
                               icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF2563EB)),
-                              items: rooms.map((r) {
-                                final rData = r.data() as Map<String, dynamic>;
+                              items: rooms.map((rData) {
+                                final roomId = rData['_id'] ?? rData['id'] ?? '';
                                 return DropdownMenuItem<String>(
-                                  value: r.id,
-                                  child: Text("Room ${rData['roomNumber']} - ${rData['housekeepingStatus'].toString().toUpperCase()}", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF0F172A))),
+                                  value: roomId,
+                                  child: Text("Room ${rData['roomNumber']} - ${(rData['housekeepingStatus'] ?? '').toString().toUpperCase()}", style: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF0F172A))),
                                 );
                               }).toList(),
                               onChanged: (val) {
-                                if (val != null) HotelApiService().updateBooking(bookingId: bookingDoc.id, hotelId: hotelId, updatePayload: {'physicalRoomId': val});
+                                if (val != null) HotelApiService().updateBooking(bookingId: bookingId, hotelId: hotelId, updatePayload: {'physicalRoomId': val});
                               },
                             ),
                           ),

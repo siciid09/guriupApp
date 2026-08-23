@@ -2208,6 +2208,7 @@ class _BookingFormSheetState extends State<_BookingFormSheet> {
     // 1. SAVE TO DATABASE (FOR BOTH PRO AND FREE)
     final requestData = {
       '_id': generatedId, 
+      'idempotencyKey': generatedId, // Pass for secure backend retry handling
       // Removed 'hotelId' so the API strictly routes this to the tour_requests table
       'agentId': widget.property.agentId,
       'propertyName': widget.property.title,

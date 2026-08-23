@@ -46,16 +46,12 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
     try {
       final res = await HotelApiService().getBookings(hotelId: widget.hotelId);
       if (res.isSuccess) {
-        _bookings = res.data ?? [];
+        final allBookings = res.data ?? [];
+        
+        // Split data based on your API's returned types
+        _bookings = allBookings.where((b) => b['type'] != 'food_orders' && b['bookingType'] != 'room_service').toList();
+        _foodOrders = allBookings.where((b) => b['type'] == 'food_orders' || b['bookingType'] == 'room_service').toList();
       }
-
-      final foodSnapshot = await FirebaseFirestore.instance
-          .collection('hotels')
-          .doc(widget.hotelId)
-          .collection('food_orders')
-          .get();
-      _foodOrders =
-          foodSnapshot.docs.map((d) => {'id': d.id, ...d.data()}).toList();
     } catch (e) {
       debugPrint("Error fetching data: $e");
     } finally {
@@ -67,26 +63,30 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
   }
 
   void _listenForNewBookings() {
-    _alertSubscription = FirebaseFirestore.instance
-        .collection('bookings')
-        .where('hotelId', isEqualTo: widget.hotelId)
-        .snapshots()
-        .listen((snapshot) {
-      for (var change in snapshot.docChanges) {
-        if (change.type == DocumentChangeType.added) {
-          final data = change.doc.data();
-          if (data != null && data['createdAt'] != null) {
-            final createdAt = (data['createdAt'] as Timestamp).toDate();
+    // Replaced Firebase listener with an API polling timer (runs every 30s)
+    _alertSubscription = Stream.periodic(const Duration(seconds: 30)).listen((_) async {
+      if (!mounted) return;
+      final res = await HotelApiService().getBookings(hotelId: widget.hotelId);
+      if (res.isSuccess) {
+        final allData = res.data ?? [];
+        for (var data in allData) {
+          final createdAtStr = data['createdAt'];
+          if (createdAtStr != null) {
+            DateTime createdAt;
+            if (createdAtStr is Timestamp) {
+              createdAt = createdAtStr.toDate();
+            } else {
+              createdAt = DateTime.tryParse(createdAtStr.toString()) ?? DateTime.now();
+            }
             if (DateTime.now().difference(createdAt).inMinutes < 2) {
               if (mounted) {
-                _showModernSnackbar(
-                    "🛎️ New Booking: ${_getName(data)}!", const Color(0xFF8B5CF6));
+                _showModernSnackbar("🛎️ New Notification: ${_getName(data)}!", const Color(0xFF8B5CF6));
               }
             }
           }
         }
       }
-    });
+    }) as StreamSubscription?;
   }
 
   void _showModernSnackbar(String message, Color accent) {
@@ -1206,12 +1206,14 @@ class _BookingsDashboardScreenState extends State<BookingsDashboardScreen>
                     onPressed: isDelivered
                         ? null
                         : () {
-                            FirebaseFirestore.instance
-                                .collection('hotels')
-                                .doc(widget.hotelId)
-                                .collection('food_orders')
-                                .doc(id)
-                                .update({'status': 'completed'});
+                            HotelApiService().updateBooking(
+                              bookingId: id,
+                              hotelId: widget.hotelId,
+                              updatePayload: {
+                                'status': 'completed',
+                                'type': 'food_orders'
+                              },
+                            );
                             _showModernSnackbar(
                                 "Order delivered to Room $room!",
                                 const Color(0xFF10B981));

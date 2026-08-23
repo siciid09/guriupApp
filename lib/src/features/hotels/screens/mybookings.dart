@@ -16,7 +16,8 @@ class FakeDocumentSnapshot implements DocumentSnapshot {
   FakeDocumentSnapshot(this._data);
 
   @override
-  String get id => _data['_id'] ?? _data['id'] ?? '';
+  // Safely converts ints to strings if the API returns an integer ID
+  String get id => _data['_id']?.toString() ?? _data['id']?.toString() ?? '';
   @override
   Map<String, dynamic> data() => _data;
   @override
@@ -39,6 +40,43 @@ class MyBookingsScreen extends StatefulWidget {
 }
 
 class _MyBookingsScreenState extends State<MyBookingsScreen> {
+  DateTime? _parseDate(dynamic dateVal) {
+    if (dateVal == null) return null;
+    if (dateVal is Timestamp) return dateVal.toDate();
+    if (dateVal is String) return DateTime.tryParse(dateVal);
+    if (dateVal is int) return DateTime.fromMillisecondsSinceEpoch(dateVal);
+    return null;
+  }
+
+  Booking? _safeParseBooking(Map<String, dynamic> rawData) {
+    try {
+      final Map<String, dynamic> normalized = Map<String, dynamic>.from(rawData);
+      
+      // Map potential API snake_case to Firebase camelCase and provide safe defaults
+      normalized['hotelName'] = normalized['hotelName'] ?? normalized['hotel_name'] ?? 'Hotel';
+      normalized['roomName'] = normalized['roomName'] ?? normalized['room_name'] ?? 'Room';
+      normalized['paymentStatus'] = normalized['paymentStatus'] ?? normalized['payment_status'] ?? 'pending';
+      normalized['userName'] = normalized['userName'] ?? normalized['user_name'] ?? 'Guest';
+      normalized['userPhone'] = normalized['userPhone'] ?? normalized['user_phone'] ?? '';
+      normalized['adults'] = normalized['adults'] ?? 1;
+      normalized['children'] = normalized['children'] ?? 0;
+      normalized['roomsBooked'] = normalized['roomsBooked'] ?? normalized['rooms_booked'] ?? 1;
+      normalized['totalAmount'] = (normalized['totalAmount'] ?? normalized['total_amount'] ?? 0).toDouble();
+      normalized['isCancelled'] = normalized['isCancelled'] ?? normalized['is_cancelled'] ?? false;
+
+      // Convert API string dates to Firestore Timestamps to prevent .toDate() crashes
+      final checkIn = _parseDate(normalized['checkInDate'] ?? normalized['check_in_date']);
+      final checkOut = _parseDate(normalized['checkOutDate'] ?? normalized['check_out_date']);
+      if (checkIn != null) normalized['checkInDate'] = Timestamp.fromDate(checkIn);
+      if (checkOut != null) normalized['checkOutDate'] = Timestamp.fromDate(checkOut);
+
+      return Booking.fromFirestore(FakeDocumentSnapshot(normalized));
+    } catch (e) {
+      debugPrint("Error parsing single booking: $e");
+      return null; // Skips corrupted bookings instead of crashing the whole screen
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -87,7 +125,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                     child: Text("Error: ${snapshot.error}",
                         style: GoogleFonts.poppins(color: Colors.red)));
               }
-              if (!snapshot.hasData || !snapshot.data!.isSuccess || snapshot.data!.data == null || snapshot.data!.data!.isEmpty) {
+              final rawList = snapshot.data?.data;
+              if (snapshot.data == null || !snapshot.data!.isSuccess || rawList == null || rawList.isEmpty) {
                 return Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -98,8 +137,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                           color: theme.primaryColor.withOpacity(0.1),
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(Icons.calendar_today_rounded,
-                            size: 60, color: theme.primaryColor),
+                        child: Icon(Icons.calendar_today_rounded, size: 60, color: theme.primaryColor),
                       ),
                       const SizedBox(height: 24),
                       Text(
@@ -113,17 +151,24 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                       const SizedBox(height: 8),
                       Text(
                         'Your upcoming stays will appear here.',
-                        style: GoogleFonts.poppins(
-                            color: Colors.grey, fontSize: 14),
+                        style: GoogleFonts.poppins(color: Colors.grey, fontSize: 14),
                       ),
                     ],
                   ),
                 );
               }
 
-              final bookings = snapshot.data!.data!
-                  .map((data) => Booking.fromFirestore(FakeDocumentSnapshot(data)))
+              // Maps safely and removes any null (corrupted) bookings
+              final bookings = rawList
+                  .map((data) => _safeParseBooking(data))
+                  .whereType<Booking>()
                   .toList();
+                  
+              if (bookings.isEmpty) {
+                 return Center(
+                  child: Text("No valid bookings found.", style: GoogleFonts.poppins(color: Colors.grey)),
+                 );
+              }
 
               return ListView.separated(
                 physics: const BouncingScrollPhysics(),

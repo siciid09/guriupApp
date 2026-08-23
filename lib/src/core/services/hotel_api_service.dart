@@ -429,7 +429,7 @@ class HotelApiService {
         cleanPayload['specialrequests'] = cleanPayload.remove('specialRequests');
       }
 
-      // 2. Define exactly what is in your DB dump
+      // 2. Define exactly what is in your DB dump (Added idempotency and restaurant fields)
       final allowedKeys = {
         '_id', 'hotelId', 'hotelName', 'userId', 'name', 'phone', 'roomId', 
         'checkIn', 'checkOut', 'adults', 'children', 'roomCount', 'status', 
@@ -437,11 +437,17 @@ class HotelApiService {
         'totalAmount', 'checkOutDate', 'roomsBooked', 'paymentStatus', 'systemNote', 
         'updatedAt', 'createdBy', 'guestPhone', 'roomTypeName', 'guestName', 
         'isApproved', 'paymentmethod', 'specialrequests', 'physicalroomid', 
-        'physicalRoomId', 'assignedRoomNumber', 'id' // 'id' allowed as a fallback
+        'physicalRoomId', 'assignedRoomNumber', 'id', 'idempotencyKey', 'bookingType', 
+        'restaurantId', 'restaurantName', 'bookingTime', 'guestCount'
       };
 
       // 3. Strictly scrub ANYTHING that isn't in your database (like 'roomsRequested')
       cleanPayload.removeWhere((key, value) => !allowedKeys.contains(key));
+
+      // Auto-inject Idempotency Key to prevent duplicate network retries on the backend
+      if (!cleanPayload.containsKey('idempotencyKey')) {
+        cleanPayload['idempotencyKey'] = DateTime.now().millisecondsSinceEpoch.toRadixString(36) + DateTime.now().microsecondsSinceEpoch.toString();
+      }
 
       final response = await http.post(
         uri, 

@@ -149,7 +149,9 @@ class Room {
       images: List<String>.from(data['images'] ?? []),
       features: Map<String, bool>.from(data['features'] ?? {}),
       planTier: data['planTier'] ?? data['planTierAtUpload'] ?? 'free',
-      planExpiryDate: (data['planExpiryDate'] as Timestamp?)?.toDate(),
+      planExpiryDate: data['planExpiryDate'] is Timestamp 
+          ? (data['planExpiryDate'] as Timestamp).toDate() 
+          : (data['planExpiryDate'] is String ? DateTime.tryParse(data['planExpiryDate']) : null),
       dailyBookings: Map<String, int>.from(data['dailyBookings'] ?? {}),
       adults: adults,
       children: children,
@@ -242,8 +244,12 @@ class PhysicalRoom {
       operationalStatus: data['operationalStatus'] ?? 'active',
       housekeepingStatus: data['housekeepingStatus'] ?? 'clean',
       viewOverride: data['viewOverride'],
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
-      updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      createdAt: data['createdAt'] is Timestamp 
+          ? (data['createdAt'] as Timestamp).toDate() 
+          : (data['createdAt'] is String ? DateTime.tryParse(data['createdAt']) ?? DateTime.now() : DateTime.now()),
+      updatedAt: data['updatedAt'] is Timestamp 
+          ? (data['updatedAt'] as Timestamp).toDate() 
+          : (data['updatedAt'] is String ? DateTime.tryParse(data['updatedAt']) ?? DateTime.now() : DateTime.now()),
     );
   }
 
